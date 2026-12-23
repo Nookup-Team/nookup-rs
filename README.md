@@ -1,0 +1,56 @@
+# nookup
+
+Create bots for [Nookup](https://nookup.me) in Rust.
+
+```rust
+use nookup::prelude::*;
+
+#[tokio::main]
+async fn main() -> Result {
+    let mut bot = Bot::from_env()?;
+
+    bot.command("ping", |ctx| async move {
+        ctx.reply("Pong!").await?;
+        Ok(())
+    });
+
+    bot.run().await
+}
+```
+
+1. Create an app on the [developer portal](https://nookup.me/portal), open its **Bot** page and copy the token.
+2. `cargo new my-bot && cd my-bot && cargo add nookup && cargo add tokio --features full`
+3. Paste the code above in `src/main.rs`, then start it: `NOOKUP_TOKEN=nkb_… cargo run`
+
+You can also write `NOOKUP_TOKEN=…` in a `.env` file next to `Cargo.toml`. Never publish it.
+
+## What a bot can do
+
+| | |
+| --- | --- |
+| Messages | `ctx.reply`, `ctx.send`, `edit`, `delete`, `react`, Markdown, mentions |
+| Files | `NewMessage::text("Look").file("cat.mp4")`, 50 MB each |
+| Polls | `NewPoll::new("Tonight?", ["Yes", "No"])` |
+| Sound in a call | `ctx.join_call().await?.play("song.mp3").await?` |
+| Hearing people | `call.listen()?` |
+| Screen sharing | `call.share_screen("film.mp4").await?` |
+| Rooms | `call.walk_to(900.0, 600.0)`, `call.set_scene(Scene::Office)`, `call.speaker_play(&track)` |
+
+Calls are end-to-end encrypted, for bots too: the module takes care of it.
+
+Sounds and videos are read with [ffmpeg](https://ffmpeg.org/download.html). Install it to use calls; the rest works without it.
+Set `NOOKUP_FFMPEG` if it is not in the `PATH`.
+
+## Examples
+
+- [`ping`](examples/ping.rs): the smallest bot
+- [`music`](examples/music.rs): plays links in a call
+- [`tour`](examples/tour.rs): every feature, one command each
+
+`NOOKUP_TOKEN=nkb_… cargo run --example tour`
+
+## Hosting
+
+The [`eggs`](eggs) folder has an egg for Pterodactyl (`.json`) and one for Pelican (`.yaml`).
+
+Full guide and error codes: <https://nookup.me/docs/bots>

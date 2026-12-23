@@ -1,0 +1,168 @@
+_comment: 'Nookup bot egg for Pelican'
+meta:
+  version: PLCN_v3
+  update_url: 'https://nookup.me/portal/eggs/egg-nookup-bot.yaml'
+exported_at: '2026-12-23T12:00:00+01:00'
+name: 'Nookup bot'
+author: Nookup
+uuid: 5d0f6c0e-3b7a-4f0c-9a55-6e2f1b8c7d41
+description: "Runs a Nookup bot written in Rust. ffmpeg is included for calls. Give at least 1.5 GB of memory and 3 GB of disk: the bot is compiled on the server."
+image: null
+tags:
+  - bot
+features: {  }
+docker_images:
+  Rust: 'ghcr.io/pelican-eggs/yolks:rust_latest'
+file_denylist: {  }
+startup_commands:
+  Default: "if [[ -d .git ]] && [[ \"{{AUTO_UPDATE}}\" == \"1\" ]]; then git pull --ff-only; fi; cargo run --release"
+config:
+  files: {  }
+  startup:
+    done:
+      - '[nookup] Connected as'
+  logs: {  }
+  stop: ^C
+scripts:
+  installation:
+    script: |-
+      #!/bin/bash
+      # Installs a Nookup bot in /mnt/server: clones a Git repository, or writes a small bot to start from.
+      set -e
+      export DEBIAN_FRONTEND=noninteractive
+      apt-get update -qq
+      apt-get install -y -qq git ca-certificates >/dev/null
+      mkdir -p /mnt/server
+      cd /mnt/server
+      export HOME=/mnt/server
+      git config --global --add safe.directory /mnt/server
+
+      # The access token stays in the variables of the server: it is never written in the files.
+      login() {
+          git config --"$1" credential.helper '!f() { echo "username=${GIT_USERNAME:-git}"; echo "password=${GIT_TOKEN}"; }; f'
+      }
+
+      if [ -n "${GIT_ADDRESS}" ]; then
+          case "${GIT_ADDRESS}" in
+              https://*) ;;
+              *) echo "The repository address must start with https://"; exit 1 ;;
+          esac
+          if [ -d .git ]; then
+              echo "Updating the existing repository"
+              if [ -n "${GIT_TOKEN}" ]; then login local; fi
+              git pull --ff-only
+          elif [ -f Cargo.toml ]; then
+              echo "This server already holds a bot. Empty it first to install another one."
+              exit 1
+          else
+              if [ -n "${GIT_TOKEN}" ]; then login global; fi
+              git clone ${GIT_BRANCH:+--branch "${GIT_BRANCH}"} -- "${GIT_ADDRESS}" /tmp/bot
+              cp -a /tmp/bot/. /mnt/server/
+              if [ -n "${GIT_TOKEN}" ]; then login local; fi
+          fi
+      elif [ -f Cargo.toml ]; then
+          echo "A bot is already here: nothing was changed."
+      else
+          echo "Writing a small bot to start from"
+          mkdir -p src
+          cat > Cargo.toml <<'END'
+      [package]
+      name = "my-bot"
+      version = "0.1.0"
+      edition = "2021"
+
+      [dependencies]
+      nookup = "0.1"
+      tokio = { version = "1", features = ["full"] }
+      END
+          cat > src/main.rs <<'END'
+      use nookup::prelude::*;
+
+      #[tokio::main]
+      async fn main() -> Result {
+          let mut bot = Bot::from_env()?;
+
+          bot.command("ping", |ctx| async move {
+              ctx.reply("Pong!").await?;
+              Ok(())
+          });
+
+          bot.run().await
+      }
+      END
+      fi
+      echo "Installed. The first start compiles the bot and takes a few minutes."
+    container: 'ghcr.io/pelican-eggs/installers:debian'
+    entrypoint: bash
+variables:
+  -
+    sort: 1
+    name: "Bot token"
+    description: "The token shown by the Nookup developer portal, in the Bot page of your app. Never share it."
+    env_variable: NOOKUP_TOKEN
+    default_value: ""
+    user_viewable: true
+    user_editable: true
+    rules:
+      - "required"
+      - "string"
+      - "max:200"
+  -
+    sort: 2
+    name: "Git repository"
+    description: "HTTPS address of the repository of your bot. Leave it empty to start from a small example."
+    env_variable: GIT_ADDRESS
+    default_value: ""
+    user_viewable: true
+    user_editable: true
+    rules:
+      - "nullable"
+      - "string"
+      - "max:300"
+  -
+    sort: 3
+    name: "Git branch"
+    description: "Leave it empty for the default branch."
+    env_variable: GIT_BRANCH
+    default_value: ""
+    user_viewable: true
+    user_editable: true
+    rules:
+      - "nullable"
+      - "string"
+      - "max:100"
+  -
+    sort: 4
+    name: "Update at startup"
+    description: "1 to pull the latest version of the repository at each start, 0 otherwise."
+    env_variable: AUTO_UPDATE
+    default_value: "1"
+    user_viewable: true
+    user_editable: true
+    rules:
+      - "required"
+      - "boolean"
+  -
+    sort: 5
+    name: "Git username"
+    description: "Only for a private repository."
+    env_variable: GIT_USERNAME
+    default_value: ""
+    user_viewable: true
+    user_editable: true
+    rules:
+      - "nullable"
+      - "string"
+      - "max:100"
+  -
+    sort: 6
+    name: "Git access token"
+    description: "Only for a private repository. A token that can only read this repository is enough."
+    env_variable: GIT_TOKEN
+    default_value: ""
+    user_viewable: true
+    user_editable: true
+    rules:
+      - "nullable"
+      - "string"
+      - "max:300"

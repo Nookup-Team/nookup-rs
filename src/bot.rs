@@ -134,6 +134,8 @@ impl Bot {
     fn dispatch(&self, e: Event) {
         match &e {
             Event::Ready { bot, .. } => {
+                // Hosting panels wait for this line to show the bot as started.
+                println!("[nookup] Connected as {} (@{}), in {} group(s).", bot.name, bot.username, bot.group_count);
                 *self.client.me.write().unwrap_or_else(|e| e.into_inner()) = Some(bot.clone());
                 self.ready.iter().for_each(|h| self.start(h, self.client.clone()));
             }
