@@ -119,6 +119,9 @@ impl Http {
     pub async fn set_bio(&self, bio: &str) -> Result<Me> {
         self.send(Method::PATCH, "/me", Body::Json(json!({ "bio": bio }))).await
     }
+    pub async fn set_status(&self, status: Status) -> Result<Me> {
+        self.send(Method::PATCH, "/me", Body::Json(json!({ "status": status }))).await
+    }
     pub async fn groups(&self) -> Result<Vec<Group>> {
         take(self.get("/me/groups").await?, "groups")
     }

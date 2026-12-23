@@ -61,6 +61,7 @@ pub struct Bot {
     ready: Vec<Handler<Client>>,
     events: Vec<Handler<(Client, Event)>>,
     errors: Option<Arc<dyn Fn(Error) + Send + Sync>>,
+    status: Option<Status>,
     declared: Option<Vec<Permission>>,
     fatal: mpsc::UnboundedSender<Error>,
 }
@@ -70,7 +71,7 @@ impl Bot {
     pub fn new(token: &str) -> Result<Bot> {
         let http = Http::new(token, &std::env::var("NOOKUP_API").unwrap_or(API.into()))?;
         http.declare(0);
-        Ok(Bot { declared: None, fatal: mpsc::unbounded_channel().0, client: Client { http, me: Default::default(), calls: Default::default() }, commands: HashMap::new(), slash: Vec::new(), buttons: HashMap::new(), modals: HashMap::new(), messages: Vec::new(), ready: Vec::new(), events: Vec::new(), errors: None })
+        Ok(Bot { declared: None, status: None, fatal: mpsc::unbounded_channel().0, client: Client { http, me: Default::default(), calls: Default::default() }, commands: HashMap::new(), slash: Vec::new(), buttons: HashMap::new(), modals: HashMap::new(), messages: Vec::new(), ready: Vec::new(), events: Vec::new(), errors: None })
     }
 
     /// Reads the token from `NOOKUP_TOKEN`, in the environment or in a `.env` file next to the bot.
@@ -184,6 +185,19 @@ impl Bot {
         self.messages.push(boxed(f));
         self
     }
+    /// Status the bot takes when it connects.
+    ///
+    /// ```no_run
+    /// # use nookup::{Bot, Status};
+    /// # let mut bot = Bot::from_env().unwrap();
+    /// bot.status(Status::Dnd);
+    /// ```
+    ///
+    /// Later, use [`Client::set_status`].
+    pub fn status(&mut self, status: Status) -> &mut Self {
+        self.status = Some(status);
+        self
+    }
     /// Runs once the bot is connected, and again after each new connection.
     pub fn on_ready<F, Fut>(&mut self, f: F) -> &mut Self
     where
@@ -238,6 +252,14 @@ impl Bot {
                             Err(e) if e.code() == Some("invalid_commands") => drop(fatal.send(e)),
                             Err(e) => eprintln!("[nookup] The / commands could not be sent: {e}"),
                             Ok(()) => {}
+                        }
+                    });
+                }
+                if let Some(s) = self.status.filter(|s| *s != bot.status) {
+                    let client = self.client.clone();
+                    tokio::spawn(async move {
+                        if let Err(e) = client.set_status(s).await {
+                            eprintln!("[nookup] The status could not be changed: {e}");
                         }
                     });
                 }
@@ -341,6 +363,12 @@ impl Client {
     /// The bot as it was at its last connection. [`Http::me`] asks Nookup for up-to-date values.
     pub fn me(&self) -> Option<Me> {
         self.me.read().unwrap_or_else(|e| e.into_inner()).clone()
+    }
+    /// Changes the status of the bot. It stays until the next change, even after a restart.
+    ///
+    /// Everyone in the groups of the bot is told, so Nookup accepts 5 changes in a row, then one every 30 seconds.
+    pub async fn set_status(&self, status: Status) -> Result<Me> {
+        self.http.set_status(status).await
     }
     /// A group, to act in it.
     pub fn group(&self, id: &str) -> GroupRef {

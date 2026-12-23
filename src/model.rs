@@ -1,8 +1,30 @@
 use serde::Deserialize;
 
+/// Status of a member, or of the bot.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, serde::Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+#[non_exhaustive]
+pub enum Status {
+    /// Green.
+    #[default]
+    Online,
+    /// Yellow.
+    Idle,
+    /// Do not disturb: red.
+    Dnd,
+    /// The bot works, but looks offline.
+    Invisible,
+    /// Never chosen by a bot: only read on members.
+    #[serde(other)]
+    Offline,
+}
+
 /// The bot itself.
 #[derive(Debug, Clone, Deserialize)]
 pub struct Me {
+    /// Status chosen by the bot.
+    #[serde(default)]
+    pub status: Status,
     pub id: String,
     pub username: String,
     pub name: String,
@@ -69,6 +91,9 @@ pub struct Member {
     #[serde(flatten)]
     pub user: User,
     pub online: bool,
+    /// [`Status::Offline`] also covers people who are invisible.
+    #[serde(default)]
+    pub status: Status,
     pub owner: bool,
     pub joined_at: Option<i64>,
 }

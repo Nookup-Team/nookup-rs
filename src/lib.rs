@@ -57,5 +57,5 @@ pub use slash::{CommandUse, Slash};
 
 /// Everything most bots need.
 pub mod prelude {
-    pub use crate::{Audio, Bot, Button, Call, CallEvent, Client, Context, Embed, Error, Event, Interaction, Modal, NewMessage, NewPoll, Permission, PollDuration, Result, Scene, Video};
+    pub use crate::{Audio, Bot, Button, Call, CallEvent, Client, Context, Embed, Error, Event, Interaction, Modal, NewMessage, NewPoll, Permission, PollDuration, Result, Scene, Status, Video};
 }

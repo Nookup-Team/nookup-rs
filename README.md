@@ -38,6 +38,7 @@ You can also write `NOOKUP_TOKEN=…` in a `.env` file next to `Cargo.toml`. Nev
 | Embeds | `Embed::new().title("Party").color(0x6C00FF).image("https://…")` |
 | Buttons | `NewMessage::text("Coming?").button(Button::new("yes", "Yes"))`, then `bot.button("yes", …)` |
 | Windows to fill in | `ctx.open_modal(Modal::new("review", "Review").long_text("why", "Why?"))`, then `bot.modal("review", …)` |
+| Status | `bot.status(Status::Dnd)`, then `ctx.client.set_status(Status::Idle)` |
 | Files | `NewMessage::text("Look").file("cat.mp4")`, 50 MB each |
 | Polls | `NewPoll::new("Tonight?", ["Yes", "No"])` |
 | Sound in a call | `ctx.join_call().await?.play("song.mp3").await?` |
