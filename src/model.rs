@@ -44,7 +44,8 @@ pub struct Me {
     pub created_at: i64,
 }
 
-#[derive(Debug, Clone, Copy, Deserialize)]
+#[derive(Debug, Clone, Copy, Default, Deserialize)]
+#[serde(default)]
 pub struct Permissions {
     pub send_messages: bool,
     pub send_files: bool,
@@ -54,6 +55,7 @@ pub struct Permissions {
     pub share_screen: bool,
     pub listen_to_calls: bool,
     pub manage_rooms: bool,
+    pub delete_messages: bool,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -84,9 +86,9 @@ pub struct Group {
     pub member_count: u32,
     pub bot_count: u32,
     pub in_call: bool,
-    /// The group owner lets the bot delete the messages of others.
+    /// What the bot can do here: the group owner can turn permissions off.
     #[serde(default)]
-    pub can_delete_messages: bool,
+    pub permissions: Permissions,
 }
 
 #[derive(Debug, Clone, Deserialize)]
