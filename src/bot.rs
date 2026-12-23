@@ -8,14 +8,17 @@ use std::{
 };
 
 use futures_util::StreamExt;
-use tokio::time::{sleep, timeout};
+use tokio::{
+    sync::mpsc,
+    time::{sleep, timeout},
+};
 use tokio_tungstenite::{connect_async, tungstenite::Message as Ws};
 
 use crate::{
     call::Call,
     http::{socket_error, Http},
     model::*,
-    Error, NewMessage, Result,
+    Error, NewMessage, Permission, Result,
 };
 
 const API: &str = "https://nookup.me/api/bot/v1";
@@ -32,11 +35,12 @@ where
 /// Your bot. Give it commands, then call [`Bot::run`].
 ///
 /// ```no_run
-/// use nookup::Bot;
+/// use nookup::{Bot, Permission};
 ///
 /// #[tokio::main]
 /// async fn main() -> nookup::Result {
 ///     let mut bot = Bot::from_env()?;
+///     bot.permissions([Permission::SendMessages]);
 ///     bot.command("ping", |ctx| async move {
 ///         ctx.reply("Pong!").await?;
 ///         Ok(())
@@ -51,13 +55,16 @@ pub struct Bot {
     ready: Vec<Handler<Client>>,
     events: Vec<Handler<(Client, Event)>>,
     errors: Option<Arc<dyn Fn(Error) + Send + Sync>>,
+    declared: Option<Vec<Permission>>,
+    fatal: mpsc::UnboundedSender<Error>,
 }
 
 impl Bot {
     /// A bot with the token given by the developer portal.
     pub fn new(token: &str) -> Result<Bot> {
         let http = Http::new(token, &std::env::var("NOOKUP_API").unwrap_or(API.into()))?;
-        Ok(Bot { client: Client { http, me: Default::default(), calls: Default::default() }, commands: HashMap::new(), messages: Vec::new(), ready: Vec::new(), events: Vec::new(), errors: None })
+        http.declare(0);
+        Ok(Bot { declared: None, fatal: mpsc::unbounded_channel().0, client: Client { http, me: Default::default(), calls: Default::default() }, commands: HashMap::new(), messages: Vec::new(), ready: Vec::new(), events: Vec::new(), errors: None })
     }
 
     /// Reads the token from `NOOKUP_TOKEN`, in the environment or in a `.env` file next to the bot.
@@ -68,6 +75,21 @@ impl Bot {
         };
         let token = std::env::var("NOOKUP_TOKEN").ok().or_else(file).filter(|t| !t.is_empty());
         Bot::new(&token.ok_or_else(|| Error::Config("NOOKUP_TOKEN is missing. Put the token of your bot in this environment variable or in a .env file.".into()))?)
+    }
+
+    /// Declares what the bot uses. Turn on the same permissions in the developer portal, on the Bot page:
+    /// if one is off, the bot stops as soon as it starts and says which one.
+    ///
+    /// ```no_run
+    /// # use nookup::{Bot, Permission};
+    /// # let mut bot = Bot::from_env().unwrap();
+    /// bot.permissions([Permission::SendMessages, Permission::JoinCalls, Permission::ShareScreen]);
+    /// ```
+    pub fn permissions(&mut self, list: impl IntoIterator<Item = Permission>) -> &mut Self {
+        let list: Vec<_> = list.into_iter().collect();
+        self.client.http.declare(list.iter().fold(0, |bits, p| bits | p.bit()));
+        self.declared = Some(list);
+        self
     }
 
     /// Access to the API without waiting for an event.
@@ -120,9 +142,13 @@ impl Bot {
     }
 
     fn start<A: Send + 'static>(&self, h: &Handler<A>, a: A) {
-        let (work, errors) = (h(a), self.errors.clone());
+        let (work, errors, fatal) = (h(a), self.errors.clone(), self.fatal.clone());
         tokio::spawn(async move {
             if let Err(e) = work.await {
+                if e.is_permission() {
+                    let _ = fatal.send(e);
+                    return;
+                }
                 match errors {
                     Some(f) => f(e),
                     None => eprintln!("[nookup] {e}"),
@@ -154,12 +180,23 @@ impl Bot {
         self.events.iter().for_each(|h| self.start(h, (self.client.clone(), e.clone())));
     }
 
-    /// Connects the bot and keeps it connected. Returns only if it can no longer work: wrong token, suspended bot,
+    /// Connects the bot and keeps it connected. Returns only if it can no longer work: missing permission, wrong token, suspended bot,
     /// or the same bot started somewhere else.
     pub async fn run(&mut self) -> Result {
+        let Some(list) = &self.declared else {
+            return Err(Error::Config("Declare what your bot uses before bot.run(), for example: bot.permissions([Permission::SendMessages]); then turn on the same permissions in the developer portal.".into()));
+        };
+        let path = format!("/gateway?permissions={}", list.iter().map(|p| p.key()).collect::<Vec<_>>().join(","));
+        let (fatal, mut stop) = mpsc::unbounded_channel();
+        self.fatal = fatal;
         let mut wait = 1;
         loop {
-            match self.listen(&mut wait).await {
+            let end = tokio::select! {
+                Some(e) = stop.recv() => return Err(e),
+                end = self.listen(&path, &mut wait) => end,
+            };
+            match end {
+                Err(e) if e.is_permission() => return Err(e),
                 Err(Error::Api(e)) if ["missing_token", "invalid_token", "bot_suspended"].contains(&e.code.as_str()) => return Err(Error::Api(e)),
                 Err(e @ Error::Config(_)) => return Err(e),
                 Err(e) => {
@@ -176,8 +213,8 @@ impl Bot {
         }
     }
 
-    async fn listen(&self, wait: &mut u64) -> Result {
-        let (mut ws, _) = timeout(Duration::from_secs(20), connect_async(self.client.http.socket("/gateway")?)).await.map_err(|_| Error::Network("no answer".into()))?.map_err(socket_error)?;
+    async fn listen(&self, path: &str, wait: &mut u64) -> Result {
+        let (mut ws, _) = timeout(Duration::from_secs(20), connect_async(self.client.http.socket(path)?)).await.map_err(|_| Error::Network("no answer".into()))?.map_err(socket_error)?;
         loop {
             // Nookup pings every 25 seconds: a longer silence means the line is cut.
             let m = timeout(Duration::from_secs(70), ws.next()).await.map_err(|_| Error::Network("the connection was silent for too long".into()))?;

@@ -6,6 +6,8 @@
 //! #[tokio::main]
 //! async fn main() -> Result {
 //!     let mut bot = Bot::from_env()?;
+//!     // What the bot uses. Turn on the same ones in the developer portal.
+//!     bot.permissions([Permission::SendMessages, Permission::JoinCalls]);
 //!
 //!     bot.command("hello", |ctx| async move {
 //!         ctx.reply(format!("Hello **{}**!", ctx.author().name)).await?;
@@ -31,6 +33,7 @@ mod http;
 mod media;
 mod message;
 mod model;
+mod permission;
 
 pub use bot::{Bot, Client, Context, GroupRef};
 pub use call::{BuiltinTrack, Call, CallEvent, Caller, Playback, Scene, ScreenFrame, ScreenShare, Speaker, Voice};
@@ -39,8 +42,9 @@ pub use http::Http;
 pub use media::{Audio, Video, SAMPLE_RATE};
 pub use message::{NewMessage, NewPoll, PollDuration};
 pub use model::*;
+pub use permission::Permission;
 
 /// Everything most bots need.
 pub mod prelude {
-    pub use crate::{Audio, Bot, Call, CallEvent, Client, Context, Error, Event, NewMessage, NewPoll, PollDuration, Result, Scene, Video};
+    pub use crate::{Audio, Bot, Call, CallEvent, Client, Context, Error, Event, NewMessage, NewPoll, Permission, PollDuration, Result, Scene, Video};
 }

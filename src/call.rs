@@ -20,7 +20,7 @@ use crate::{
     http::{encode, socket_error, Http},
     media::*,
     model::Track,
-    Error, Result,
+    Error, Permission, Result,
 };
 
 /// Someone in the call.
@@ -195,6 +195,7 @@ fn caller(p: &Value) -> Option<Caller> {
 
 impl Call {
     pub(crate) async fn join(http: Http, group: String) -> Result<Call> {
+        http.need(Permission::JoinCalls)?;
         let (ws, _) = timeout(Duration::from_secs(20), connect_async(http.socket(&format!("/call?g={}", encode(&group)))?)).await.map_err(|_| Error::Network("the call did not answer".into()))?.map_err(socket_error)?;
         let (mut tx, mut rx) = ws.split();
         let hello = loop {
@@ -487,11 +488,12 @@ impl Call {
         let _ = self.0.out.try_send(Ws::binary(sealed));
     }
 
-    /// Hears what people say. Needs the "Listen to calls" permission of the developer portal.
+    /// Hears what people say. Needs [`Permission::ListenToCalls`].
     pub fn listen(&self) -> Result<mpsc::Receiver<Voice>> {
+        self.0.http.need(Permission::ListenToCalls)?;
         let mut s = self.state();
         if !s.listen {
-            return Err(Error::MissingListenPermission);
+            return Err(Error::MissingPermission(Permission::ListenToCalls));
         }
         let (tx, rx) = mpsc::channel(256);
         s.voices.push(tx);
@@ -558,7 +560,9 @@ impl Call {
     }
 
     /// Shares a screen in the call: a video, a link, the screen of the machine or pictures drawn by the bot.
+    /// Needs [`Permission::ShareScreen`].
     pub async fn share_screen(&self, video: impl Into<Video>) -> Result<ScreenShare> {
+        self.0.http.need(Permission::ShareScreen)?;
         if self.is_closed() {
             return Err(Error::CallClosed);
         }
@@ -630,11 +634,12 @@ impl Call {
         Ok(share)
     }
 
-    /// Receives the screen shared by someone. Needs the "Listen to calls" permission.
+    /// Receives the screen shared by someone. Needs [`Permission::ListenToCalls`].
     pub async fn watch_screen(&self, user_id: &str) -> Result<mpsc::Receiver<ScreenFrame>> {
+        self.0.http.need(Permission::ListenToCalls)?;
         let c = self.caller(user_id).filter(|c| c.sharing_screen).ok_or_else(|| Error::Other("This person is not sharing their screen.".into()))?;
         if !self.state().listen {
-            return Err(Error::MissingListenPermission);
+            return Err(Error::MissingPermission(Permission::ListenToCalls));
         }
         self.video_line().await?;
         let (tx, rx) = mpsc::channel(240);
@@ -689,6 +694,7 @@ impl Call {
         s.managers.contains(&me) || s.chief == me
     }
     fn manage(&self, v: Value) -> Result {
+        self.0.http.need(Permission::ManageRooms)?;
         if self.can_manage_room() { self.say(v) } else { Err(Error::NotRoomManager) }
     }
     pub fn scene(&self) -> Scene {

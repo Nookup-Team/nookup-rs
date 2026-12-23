@@ -17,6 +17,7 @@ const HELP: &str = "**Commands**
 #[tokio::main]
 async fn main() -> Result {
     let mut bot = Bot::from_env()?;
+    bot.permissions(Permission::ALL);
 
     bot.command("help", |ctx| async move { ctx.reply(HELP).await.map(|_| ()) });
     bot.command("me", |ctx| async move {

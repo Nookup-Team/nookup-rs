@@ -72,7 +72,7 @@ scripts:
       edition = "2021"
 
       [dependencies]
-      nookup = "0.1"
+      nookup = "0.2"
       tokio = { version = "1", features = ["full"] }
       END
           cat > src/main.rs <<'END'
@@ -81,6 +81,7 @@ scripts:
       #[tokio::main]
       async fn main() -> Result {
           let mut bot = Bot::from_env()?;
+          bot.permissions([Permission::SendMessages]);
 
           bot.command("ping", |ctx| async move {
               ctx.reply("Pong!").await?;

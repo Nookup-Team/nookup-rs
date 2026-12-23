@@ -7,6 +7,7 @@ type Playing = Arc<Mutex<HashMap<String, nookup::Playback>>>;
 #[tokio::main]
 async fn main() -> Result {
     let mut bot = Bot::from_env()?;
+    bot.permissions([Permission::SendMessages, Permission::JoinCalls]);
     let playing = Playing::default();
     let current = |playing: &Playing, group: &str| playing.lock().unwrap().get(group).filter(|p| !p.is_done()).cloned().ok_or(Error::from("Nothing is playing."));
 

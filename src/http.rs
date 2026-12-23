@@ -1,10 +1,17 @@
-use std::{path::Path, sync::Arc, time::Duration};
+use std::{
+    path::Path,
+    sync::{
+        atomic::{AtomicU32, Ordering},
+        Arc,
+    },
+    time::Duration,
+};
 
 use reqwest::{Method, StatusCode};
 use serde::de::DeserializeOwned;
 use serde_json::{json, Value};
 
-use crate::{error::ApiError, model::*, Error, NewMessage, Result};
+use crate::{error::ApiError, model::*, Error, NewMessage, Permission, Result};
 
 /// Direct access to the API. Most bots only need [`Context`](crate::Context), which knows the current group.
 ///
@@ -17,6 +24,7 @@ pub(crate) struct Inner {
     client: reqwest::Client,
     pub base: String,
     pub token: String,
+    declared: AtomicU32,
 }
 
 /// Longest wait accepted before a request is sent again.
@@ -40,7 +48,15 @@ impl Http {
             .timeout(Duration::from_secs(120))
             .build()
             .map_err(|e| Error::Config(e.to_string()))?;
-        Ok(Http { inner: Arc::new(Inner { client, base: base.trim_end_matches('/').to_string(), token }) })
+        Ok(Http { inner: Arc::new(Inner { client, base: base.trim_end_matches('/').to_string(), token, declared: AtomicU32::new(u32::MAX) }) })
+    }
+
+    pub(crate) fn declare(&self, bits: u32) {
+        self.inner.declared.store(bits, Ordering::Relaxed);
+    }
+    /// Refuses what the code has not declared. Without a [`Bot`](crate::Bot), only Nookup checks.
+    pub(crate) fn need(&self, p: Permission) -> Result {
+        if self.inner.declared.load(Ordering::Relaxed) & p.bit() == 0 { Err(Error::MissingPermission(p)) } else { Ok(()) }
     }
 
     async fn send<T: DeserializeOwned>(&self, method: Method, path: &str, body: Body) -> Result<T> {
@@ -121,6 +137,14 @@ impl Http {
     /// Sends a message. Its files are uploaded first.
     pub async fn send_message(&self, group: &str, message: impl Into<NewMessage>) -> Result<Message> {
         let m: NewMessage = message.into();
+        if m.poll.is_some() {
+            self.need(Permission::CreatePolls)?;
+        } else if !m.text.trim().is_empty() || m.files.is_empty() {
+            self.need(Permission::SendMessages)?;
+        }
+        if !m.files.is_empty() {
+            self.need(Permission::SendFiles)?;
+        }
         let mut ids = Vec::new();
         for f in m.files {
             let (name, bytes) = f.read().await?;
@@ -144,23 +168,28 @@ impl Http {
     }
     /// Latest messages, newest first (100 at most). Needs the "Read all messages" permission.
     pub async fn history(&self, group: &str, limit: u8, before: Option<&str>) -> Result<Vec<Message>> {
+        self.need(Permission::ReadAllMessages)?;
         let before = before.map(|b| format!("&before={}", encode(b))).unwrap_or_default();
         take(self.get(&format!("/groups/{}/messages?limit={limit}{before}", encode(group))).await?, "messages")
     }
     pub async fn edit_message(&self, group: &str, message: &str, text: &str) -> Result<Message> {
+        self.need(Permission::SendMessages)?;
         self.send(Method::PATCH, &format!("/groups/{}/messages/{}", encode(group), encode(message)), Body::Json(json!({ "text": text }))).await
     }
     pub async fn delete_message(&self, group: &str, message: &str) -> Result {
         self.send(Method::DELETE, &format!("/groups/{}/messages/{}", encode(group), encode(message)), Body::None).await
     }
     pub async fn react(&self, group: &str, message: &str, emoji: &str) -> Result {
+        self.need(Permission::SendMessages)?;
         self.send(Method::PUT, &format!("/groups/{}/messages/{}/reactions", encode(group), encode(message)), Body::Json(json!({ "emoji": emoji }))).await
     }
     pub async fn unreact(&self, group: &str, message: &str, emoji: &str) -> Result {
+        self.need(Permission::SendMessages)?;
         self.send(Method::DELETE, &format!("/groups/{}/messages/{}/reactions?emoji={}", encode(group), encode(message), encode(emoji)), Body::None).await
     }
     /// Closes a poll of the bot before its end.
     pub async fn end_poll(&self, group: &str, message: &str) -> Result<Message> {
+        self.need(Permission::CreatePolls)?;
         self.send(Method::POST, &format!("/groups/{}/messages/{}/poll/end", encode(group), encode(message)), Body::None).await
     }
 
@@ -169,6 +198,7 @@ impl Http {
         take(self.get("/me/music").await?, "tracks")
     }
     pub async fn upload_music(&self, path: impl AsRef<Path>) -> Result<Track> {
+        self.need(Permission::ManageRooms)?;
         let path = path.as_ref();
         let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
         self.send(Method::POST, "/me/music", Body::Raw(tokio::fs::read(path).await?, name)).await

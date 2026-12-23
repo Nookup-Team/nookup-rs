@@ -21,8 +21,14 @@ pub struct Me {
 
 #[derive(Debug, Clone, Copy, Deserialize)]
 pub struct Permissions {
+    pub send_messages: bool,
+    pub send_files: bool,
+    pub create_polls: bool,
     pub read_all_messages: bool,
+    pub join_calls: bool,
+    pub share_screen: bool,
     pub listen_to_calls: bool,
+    pub manage_rooms: bool,
 }
 
 #[derive(Debug, Clone, Deserialize)]
