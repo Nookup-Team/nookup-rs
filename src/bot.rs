@@ -440,6 +440,11 @@ impl Context {
         let m: NewMessage = message.into();
         self.send(m.reply_to(&self.message.id)).await
     }
+    /// Deletes the message. The bot needs [`Permission::DeleteMessages`](crate::Permission::DeleteMessages), and the agreement of the group owner.
+    pub async fn delete_message(&self) -> Result {
+        self.client.http.need(crate::Permission::DeleteMessages)?;
+        self.delete(&self.message.id).await
+    }
     /// Adds a reaction to the message.
     pub async fn react(&self, emoji: &str) -> Result {
         self.client.http.react(&self.id, &self.message.id, emoji).await

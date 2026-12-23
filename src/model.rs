@@ -84,6 +84,9 @@ pub struct Group {
     pub member_count: u32,
     pub bot_count: u32,
     pub in_call: bool,
+    /// The group owner lets the bot delete the messages of others.
+    #[serde(default)]
+    pub can_delete_messages: bool,
 }
 
 #[derive(Debug, Clone, Deserialize)]

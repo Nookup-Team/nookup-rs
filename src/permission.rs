@@ -20,12 +20,14 @@ pub enum Permission {
     ListenToCalls,
     /// Change the place and use the speaker, if the room chief allows it too.
     ManageRooms,
+    /// Delete the messages of others, if the group owner allows it too.
+    DeleteMessages,
 }
 
 impl Permission {
     /// Every permission. Declare only what your bot uses: each one must be turned on in the portal.
-    pub const ALL: [Permission; 8] =
-        [Self::SendMessages, Self::SendFiles, Self::CreatePolls, Self::ReadAllMessages, Self::JoinCalls, Self::ShareScreen, Self::ListenToCalls, Self::ManageRooms];
+    pub const ALL: [Permission; 9] =
+        [Self::SendMessages, Self::SendFiles, Self::CreatePolls, Self::ReadAllMessages, Self::JoinCalls, Self::ShareScreen, Self::ListenToCalls, Self::ManageRooms, Self::DeleteMessages];
 
     /// Its name in the API, such as `share_screen`.
     pub fn key(self) -> &'static str {
@@ -38,6 +40,7 @@ impl Permission {
             Self::ShareScreen => "share_screen",
             Self::ListenToCalls => "listen_to_calls",
             Self::ManageRooms => "manage_rooms",
+            Self::DeleteMessages => "delete_messages",
         }
     }
     pub(crate) fn bit(self) -> u32 {
@@ -55,6 +58,7 @@ impl fmt::Display for Permission {
             Self::ShareScreen => "Share a screen",
             Self::ListenToCalls => "Listen to calls",
             Self::ManageRooms => "Manage rooms",
+            Self::DeleteMessages => "Delete messages",
         })
     }
 }

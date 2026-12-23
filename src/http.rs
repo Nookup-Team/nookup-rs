@@ -225,6 +225,7 @@ impl Http {
         self.need(Permission::SendMessages)?;
         self.send(Method::PATCH, &format!("/groups/{}/messages/{}", encode(group), encode(message)), Body::Json(content(new.into())?)).await
     }
+    /// Deletes a message. For the messages of others, see [`Permission::DeleteMessages`].
     pub async fn delete_message(&self, group: &str, message: &str) -> Result {
         self.send(Method::DELETE, &format!("/groups/{}/messages/{}", encode(group), encode(message)), Body::None).await
     }
