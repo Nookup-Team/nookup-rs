@@ -1,6 +1,6 @@
 use std::fmt;
 
-/// What a bot is allowed to do. Each one must be turned on in the developer portal, on the Bot page,
+/// What a bot is allowed to do. Each one must be turned on in the developer portal, under Bot > Permissions,
 /// then declared in the code with [`Bot::permissions`](crate::Bot::permissions).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 #[non_exhaustive]

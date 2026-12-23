@@ -77,7 +77,7 @@ impl Bot {
         Bot::new(&token.ok_or_else(|| Error::Config("NOOKUP_TOKEN is missing. Put the token of your bot in this environment variable or in a .env file.".into()))?)
     }
 
-    /// Declares what the bot uses. Turn on the same permissions in the developer portal, on the Bot page:
+    /// Declares what the bot uses. Turn on the same permissions in the developer portal, under Bot > Permissions:
     /// if one is off, the bot stops as soon as it starts and says which one.
     ///
     /// ```no_run
