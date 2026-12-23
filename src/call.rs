@@ -163,6 +163,11 @@ pub enum ScreenFrame {
     Sound(Vec<i16>),
 }
 
+/// Full volume up to 200, then it fades out until 900.
+fn loudness_at(distance: f64) -> f64 {
+    (1.0 - (distance - 200.0) / 700.0).clamp(0.0, 1.0).powi(2)
+}
+
 struct State {
     slot: u8,
     callers: HashMap<u8, Caller>,
@@ -172,13 +177,27 @@ struct State {
     scene: Scene,
     speaker: Option<Speaker>,
     crypto: Crypto,
-    voices: Vec<mpsc::Sender<Voice>>,
+    /// With `true`, only hears the people nearby.
+    voices: Vec<(mpsc::Sender<Voice>, bool)>,
+    /// Chosen by the room chief. By default, from 5 people.
+    proximity: Option<bool>,
     screens: HashMap<u8, (mpsc::Sender<ScreenFrame>, bool)>,
     walks: HashMap<u32, tokio::sync::oneshot::Sender<()>>,
 }
 impl State {
     fn me(&self) -> i64 {
         self.callers.get(&self.slot).map_or(0, |c| c.account)
+    }
+    fn proximity(&self) -> bool {
+        self.proximity.unwrap_or(self.callers.len() >= 5)
+    }
+    /// How loud a person is for the bot: the same rule as between people.
+    fn loudness(&self, from: &Caller) -> f64 {
+        let me = self.callers.get(&self.slot).and_then(|c| c.position);
+        match (me, from.position) {
+            (Some(a), Some(b)) if self.proximity() => loudness_at((a.0 - b.0).hypot(a.1 - b.1)),
+            _ => 1.0,
+        }
     }
 }
 
@@ -246,6 +265,7 @@ impl Call {
                 speaker: Speaker::read(&hello["music"]),
                 crypto: Crypto::new(slot),
                 voices: Vec::new(),
+                proximity: hello["prox"].as_bool(),
                 screens: HashMap::new(), walks: HashMap::new(),
             }),
             out,
@@ -367,6 +387,7 @@ impl Call {
                 seat = true;
                 events.push(CallEvent::SceneChanged(s.scene));
             }
+            "prox" => s.proximity = m["v"].as_bool(),
             "music" => {
                 s.speaker = Speaker::read(&m["m"]);
                 events.push(CallEvent::SpeakerChanged(s.speaker.clone()));
@@ -411,7 +432,7 @@ impl Call {
 
     fn hear(&self, frame: &[u8], ears: &mut HashMap<u8, Decoder>) {
         let mut s = self.state();
-        s.voices.retain(|v| !v.is_closed());
+        s.voices.retain(|v| !v.0.is_closed());
         if s.voices.is_empty() || frame.is_empty() {
             return;
         }
@@ -421,9 +442,15 @@ impl Call {
             ears.insert(frame[0], d);
         }
         let Some(samples) = ears.get_mut(&frame[0]).and_then(|d| d.decode(&packet)) else { return };
-        for v in &s.voices {
+        let loud = s.loudness(&from);
+        for (v, nearby) in &s.voices {
+            let samples = match loud {
+                l if !nearby || l >= 1.0 => samples.clone(),
+                l if l <= 0.0 => continue,
+                l => samples.iter().map(|x| (f64::from(*x) * l) as i16).collect(),
+            };
             // A bot that is too slow loses sound rather than memory.
-            let _ = v.try_send(Voice { from: from.clone(), samples: samples.clone() });
+            let _ = v.try_send(Voice { from: from.clone(), samples });
         }
     }
 
@@ -518,14 +545,27 @@ impl Call {
     }
 
     /// Hears what people say. Needs [`Permission::ListenToCalls`], for bots verified by Nookup only.
+    /// Everyone is heard at full volume, wherever they are in the room.
     pub fn listen(&self) -> Result<mpsc::Receiver<Voice>> {
+        self.voices(false)
+    }
+    /// Hears what people say as someone in the room would: with the proximity chat on, voices fade with the distance to the bot,
+    /// and people too far away are not heard. Move the bot to hear them. Needs [`Permission::ListenToCalls`].
+    pub fn listen_nearby(&self) -> Result<mpsc::Receiver<Voice>> {
+        self.voices(true)
+    }
+    /// The proximity chat is on: by the choice of the room chief, or else from 5 people in the call.
+    pub fn proximity(&self) -> bool {
+        self.state().proximity()
+    }
+    fn voices(&self, nearby: bool) -> Result<mpsc::Receiver<Voice>> {
         self.0.http.need(Permission::ListenToCalls)?;
         let mut s = self.state();
         if !s.listen {
             return Err(Error::MissingPermission(Permission::ListenToCalls));
         }
         let (tx, rx) = mpsc::channel(256);
-        s.voices.push(tx);
+        s.voices.push((tx, nearby));
         Ok(rx)
     }
 
@@ -855,5 +895,19 @@ impl ScreenShare {
     /// Waits for the end of the video.
     pub async fn finished(&self) {
         let _ = self.0.subscribe().wait_for(|d| *d).await;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn voices_fade_like_between_people() {
+        assert_eq!(loudness_at(0.0), 1.0);
+        assert_eq!(loudness_at(200.0), 1.0);
+        assert_eq!(loudness_at(550.0), 0.25);
+        assert_eq!(loudness_at(900.0), 0.0);
+        assert_eq!(loudness_at(2000.0), 0.0);
     }
 }
