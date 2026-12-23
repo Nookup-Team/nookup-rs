@@ -488,7 +488,7 @@ impl Call {
         let _ = self.0.out.try_send(Ws::binary(sealed));
     }
 
-    /// Hears what people say. Needs [`Permission::ListenToCalls`].
+    /// Hears what people say. Needs [`Permission::ListenToCalls`], for bots verified by Nookup only.
     pub fn listen(&self) -> Result<mpsc::Receiver<Voice>> {
         self.0.http.need(Permission::ListenToCalls)?;
         let mut s = self.state();

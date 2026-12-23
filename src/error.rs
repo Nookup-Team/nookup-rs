@@ -41,7 +41,7 @@ pub struct ApiError {
 impl Error {
     /// A permission is missing, in the code or in the portal: the bot stops rather than work halfway.
     pub(crate) fn is_permission(&self) -> bool {
-        matches!(self, Error::MissingPermission(_)) || matches!(self.code(), Some("missing_permission" | "missing_permissions" | "missing_read_permission" | "invalid_permissions"))
+        matches!(self, Error::MissingPermission(_)) || matches!(self.code(), Some("missing_permission" | "missing_permissions" | "missing_read_permission" | "invalid_permissions" | "verification_required"))
     }
     /// The code of an API error, for example `Some("group_not_found")`.
     pub fn code(&self) -> Option<&str> {
