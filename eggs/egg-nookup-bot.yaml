@@ -72,7 +72,7 @@ scripts:
       edition = "2021"
 
       [dependencies]
-      nookup = "0.2"
+      nookup = "0.3"
       tokio = { version = "1", features = ["full"] }
       END
           cat > src/main.rs <<'END'
@@ -86,6 +86,9 @@ scripts:
           bot.command("ping", |ctx| async move {
               ctx.reply("Pong!").await?;
               Ok(())
+          });
+          bot.slash("hello", "Says hello").run(|ctx| async move {
+              ctx.reply(format!("Hello {}!", ctx.author().name)).await
           });
 
           bot.run().await

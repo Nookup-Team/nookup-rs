@@ -136,7 +136,9 @@ impl Http {
 
     /// Sends a message. Its files are uploaded first.
     pub async fn send_message(&self, group: &str, message: impl Into<NewMessage>) -> Result<Message> {
-        let m: NewMessage = message.into();
+        self.post_message(group, "messages", message.into()).await
+    }
+    async fn post_message<T: DeserializeOwned>(&self, group: &str, to: &str, m: NewMessage) -> Result<T> {
         if m.poll.is_some() {
             self.need(Permission::CreatePolls)?;
         } else if !m.text.trim().is_empty() || m.files.is_empty() {
@@ -161,7 +163,25 @@ impl Http {
         if let Some(p) = m.poll {
             body = json!({ "poll": { "question": p.question, "options": p.options, "multiple": p.multiple, "duration": p.duration.as_secs() }, "reply_to": body["reply_to"] });
         }
-        self.send(Method::POST, &format!("/groups/{}/messages", encode(group)), Body::Json(body)).await
+        self.send(Method::POST, &format!("/groups/{}/{to}", encode(group)), Body::Json(body)).await
+    }
+
+    /// Replaces the `/` commands of the bot. [`Bot::slash`](crate::Bot::slash) does it for you.
+    pub async fn set_commands(&self, commands: &[Value]) -> Result {
+        self.send::<Value>(Method::PUT, "/me/commands", Body::Json(json!({ "commands": commands }))).await.map(|_| ())
+    }
+    /// Answers a `/` command in the group.
+    pub async fn reply_command(&self, group: &str, command_use: &str, message: impl Into<NewMessage>) -> Result<Message> {
+        take(self.post_message(group, &format!("commands/{}/reply", encode(command_use)), message.into()).await?, "message")
+    }
+    /// Answers a `/` command with a text that only the person who used it sees.
+    pub async fn reply_command_private(&self, group: &str, command_use: &str, text: &str) -> Result {
+        self.need(Permission::SendMessages)?;
+        self.send::<Value>(Method::POST, &format!("/groups/{}/commands/{}/reply", encode(group), encode(command_use)), Body::Json(json!({ "text": text, "private": true }))).await.map(|_| ())
+    }
+    /// Tells the app that a `/` command is over and will get no answer.
+    pub async fn finish_command(&self, group: &str, command_use: &str, failed: bool) -> Result {
+        self.send(Method::POST, &format!("/groups/{}/commands/{}/done", encode(group), encode(command_use)), Body::Json(json!({ "failed": failed }))).await
     }
     pub async fn message(&self, group: &str, message: &str) -> Result<Message> {
         self.get(&format!("/groups/{}/messages/{}", encode(group), encode(message))).await

@@ -15,6 +15,9 @@ pub struct Me {
     /// `None` once the bot is verified: no limit.
     pub group_limit: Option<u32>,
     pub permissions: Permissions,
+    /// `/` commands known by Nookup.
+    #[serde(default)]
+    pub command_count: u32,
     /// Milliseconds since 1970, like every date of the API.
     pub created_at: i64,
 }
@@ -149,6 +152,9 @@ pub enum Event {
     Ready { bot: Me, groups: Vec<Group> },
     #[serde(rename = "message.create")]
     Message(Message),
+    /// Someone used a `/` command. [`Bot::slash`](crate::Bot::slash) is simpler.
+    #[serde(rename = "command.use")]
+    Command(crate::CommandUse),
     #[serde(rename = "message.update")]
     MessageUpdate(Message),
     #[serde(rename = "message.delete")]
@@ -191,6 +197,7 @@ impl Event {
         Some(match self {
             Event::Ready { .. } => return None,
             Event::Message(m) | Event::MessageUpdate(m) => &m.group_id,
+            Event::Command(c) => &c.group_id,
             Event::GroupJoin { group, .. } | Event::GroupUpdate { group } => &group.id,
             Event::MessageDelete { group_id, .. } | Event::ReactionAdd { group_id, .. } | Event::ReactionRemove { group_id, .. } | Event::PollVote { group_id, .. } | Event::PollEnd { group_id, .. }
             | Event::MemberJoin { group_id, .. } | Event::MemberLeave { group_id, .. } | Event::GroupLeave { group_id } | Event::CallStart { group_id, .. } | Event::CallUpdate { group_id, .. } | Event::CallEnd { group_id } => group_id,

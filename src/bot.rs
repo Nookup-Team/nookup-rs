@@ -18,13 +18,14 @@ use crate::{
     call::Call,
     http::{socket_error, Http},
     model::*,
+    slash::{Slash, SlashContext},
     Error, NewMessage, Permission, Result,
 };
 
 const API: &str = "https://nookup.me/api/bot/v1";
 
-type Handler<A> = Arc<dyn Fn(A) -> Pin<Box<dyn Future<Output = Result> + Send>> + Send + Sync>;
-fn boxed<A, F, Fut>(f: F) -> Handler<A>
+pub(crate) type Handler<A> = Arc<dyn Fn(A) -> Pin<Box<dyn Future<Output = Result> + Send>> + Send + Sync>;
+pub(crate) fn boxed<A, F, Fut>(f: F) -> Handler<A>
 where
     F: Fn(A) -> Fut + Send + Sync + 'static,
     Fut: Future<Output = Result> + Send + 'static,
@@ -51,6 +52,8 @@ where
 pub struct Bot {
     client: Client,
     commands: HashMap<String, Handler<Context>>,
+    /// Name, description sent to Nookup, function.
+    slash: Vec<(String, serde_json::Value, Handler<SlashContext>)>,
     messages: Vec<Handler<Context>>,
     ready: Vec<Handler<Client>>,
     events: Vec<Handler<(Client, Event)>>,
@@ -64,7 +67,7 @@ impl Bot {
     pub fn new(token: &str) -> Result<Bot> {
         let http = Http::new(token, &std::env::var("NOOKUP_API").unwrap_or(API.into()))?;
         http.declare(0);
-        Ok(Bot { declared: None, fatal: mpsc::unbounded_channel().0, client: Client { http, me: Default::default(), calls: Default::default() }, commands: HashMap::new(), messages: Vec::new(), ready: Vec::new(), events: Vec::new(), errors: None })
+        Ok(Bot { declared: None, fatal: mpsc::unbounded_channel().0, client: Client { http, me: Default::default(), calls: Default::default() }, commands: HashMap::new(), slash: Vec::new(), messages: Vec::new(), ready: Vec::new(), events: Vec::new(), errors: None })
     }
 
     /// Reads the token from `NOOKUP_TOKEN`, in the environment or in a `.env` file next to the bot.
@@ -105,6 +108,27 @@ impl Bot {
     {
         self.commands.insert(name.to_lowercase(), boxed(f));
         self
+    }
+    /// A command shown in the menu that opens when someone types `/`. Add its options, then call [`Slash::run`].
+    /// The bot sends its list to Nookup by itself each time it connects.
+    ///
+    /// ```no_run
+    /// # use nookup::{Bot, Permission};
+    /// # let mut bot = Bot::from_env().unwrap();
+    /// bot.slash("play", "Plays a track")
+    ///     .text("title", "Title or link")
+    ///     .integer("volume", "From 0 to 100").optional()
+    ///     .run(|ctx| async move { ctx.reply(format!("Playing {}", ctx.text("title"))).await });
+    /// ```
+    pub fn slash(&mut self, name: &str, description: &str) -> Slash<'_> {
+        Slash::new(self, name, description)
+    }
+    pub(crate) fn add_slash(&mut self, name: String, command: serde_json::Value, handler: Handler<SlashContext>) {
+        self.slash.retain(|(n, ..)| *n != name);
+        self.slash.push((name, command, handler));
+    }
+    pub(crate) fn slash_list(&self) -> Vec<serde_json::Value> {
+        self.slash.iter().map(|(_, c, _)| c.clone()).collect()
     }
     /// Runs for every message the bot receives that is not one of its commands.
     ///
@@ -163,6 +187,17 @@ impl Bot {
                 // Hosting panels wait for this line to show the bot as started.
                 println!("[nookup] Connected as {} (@{}), in {} group(s).", bot.name, bot.username, bot.group_count);
                 *self.client.me.write().unwrap_or_else(|e| e.into_inner()) = Some(bot.clone());
+                if !self.slash.is_empty() || bot.command_count > 0 {
+                    let (http, list, fatal) = (self.client.http.clone(), self.slash_list(), self.fatal.clone());
+                    tokio::spawn(async move {
+                        match http.set_commands(&list).await {
+                            // A mistake in the code: better to stop than to run without commands.
+                            Err(e) if e.code() == Some("invalid_commands") => drop(fatal.send(e)),
+                            Err(e) => eprintln!("[nookup] The / commands could not be sent: {e}"),
+                            Ok(()) => {}
+                        }
+                    });
+                }
                 self.ready.iter().for_each(|h| self.start(h, self.client.clone()));
             }
             Event::Message(m) => {
@@ -173,6 +208,11 @@ impl Bot {
                 match self.commands.get(&name.to_lowercase()).filter(|_| !name.is_empty()) {
                     Some(h) => self.start(h, ctx(rest)),
                     None => self.messages.iter().for_each(|h| self.start(h, ctx(&m.text))),
+                }
+            }
+            Event::Command(u) => {
+                if let Some((.., h)) = self.slash.iter().find(|(n, ..)| *n == u.command) {
+                    self.start(h, SlashContext::new(self.client.group(&u.group_id), u.clone()));
                 }
             }
             _ => {}

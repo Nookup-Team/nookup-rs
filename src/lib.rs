@@ -19,6 +19,11 @@
 //!         Ok(())
 //!     });
 //!
+//!     // Shown in the menu that opens when someone types "/".
+//!     bot.slash("dice", "Rolls a die").integer("sides", "6 by default").optional().run(|ctx| async move {
+//!         ctx.reply(format!("A die with {} sides", ctx.integer("sides").unwrap_or(6))).await
+//!     });
+//!
 //!     bot.run().await
 //! }
 //! ```
@@ -34,6 +39,7 @@ mod media;
 mod message;
 mod model;
 mod permission;
+mod slash;
 
 pub use bot::{Bot, Client, Context, GroupRef};
 pub use call::{BuiltinTrack, Call, CallEvent, Caller, Playback, Scene, ScreenFrame, ScreenShare, Speaker, Voice};
@@ -43,8 +49,9 @@ pub use media::{Audio, Video, SAMPLE_RATE};
 pub use message::{NewMessage, NewPoll, PollDuration};
 pub use model::*;
 pub use permission::Permission;
+pub use slash::{CommandUse, Slash, SlashContext};
 
 /// Everything most bots need.
 pub mod prelude {
-    pub use crate::{Audio, Bot, Call, CallEvent, Client, Context, Error, Event, NewMessage, NewPoll, Permission, PollDuration, Result, Scene, Video};
+    pub use crate::{Audio, Bot, Call, CallEvent, Client, Context, Error, Event, NewMessage, NewPoll, Permission, PollDuration, Result, Scene, SlashContext, Video};
 }

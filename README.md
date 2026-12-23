@@ -14,6 +14,10 @@ async fn main() -> Result {
         ctx.reply("Pong!").await?;
         Ok(())
     });
+    // Shown in the menu that opens when someone types "/".
+    bot.slash("hello", "Says hello").run(|ctx| async move {
+        ctx.reply(format!("Hello {}!", ctx.author().name)).await
+    });
 
     bot.run().await
 }
@@ -30,6 +34,7 @@ You can also write `NOOKUP_TOKEN=…` in a `.env` file next to `Cargo.toml`. Nev
 | | |
 | --- | --- |
 | Messages | `ctx.reply`, `ctx.send`, `edit`, `delete`, `react`, Markdown, mentions |
+| `/` commands | `bot.slash("play", "Plays a track").text("title", "Title or link").run(…)`, `ctx.reply_private` |
 | Files | `NewMessage::text("Look").file("cat.mp4")`, 50 MB each |
 | Polls | `NewPoll::new("Tonight?", ["Yes", "No"])` |
 | Sound in a call | `ctx.join_call().await?.play("song.mp3").await?` |
