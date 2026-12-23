@@ -1,0 +1,307 @@
+use std::{
+    collections::HashMap,
+    future::Future,
+    ops::Deref,
+    pin::Pin,
+    sync::{Arc, Mutex, RwLock},
+    time::Duration,
+};
+
+use futures_util::StreamExt;
+use tokio::time::{sleep, timeout};
+use tokio_tungstenite::{connect_async, tungstenite::Message as Ws};
+
+use crate::{
+    call::Call,
+    http::{socket_error, Http},
+    model::*,
+    Error, NewMessage, Result,
+};
+
+const API: &str = "https://nookup.me/api/bot/v1";
+
+type Handler<A> = Arc<dyn Fn(A) -> Pin<Box<dyn Future<Output = Result> + Send>> + Send + Sync>;
+fn boxed<A, F, Fut>(f: F) -> Handler<A>
+where
+    F: Fn(A) -> Fut + Send + Sync + 'static,
+    Fut: Future<Output = Result> + Send + 'static,
+{
+    Arc::new(move |a| Box::pin(f(a)))
+}
+
+/// Your bot. Give it commands, then call [`Bot::run`].
+///
+/// ```no_run
+/// use nookup::Bot;
+///
+/// #[tokio::main]
+/// async fn main() -> nookup::Result {
+///     let mut bot = Bot::from_env()?;
+///     bot.command("ping", |ctx| async move {
+///         ctx.reply("Pong!").await?;
+///         Ok(())
+///     });
+///     bot.run().await
+/// }
+/// ```
+pub struct Bot {
+    client: Client,
+    commands: HashMap<String, Handler<Context>>,
+    messages: Vec<Handler<Context>>,
+    ready: Vec<Handler<Client>>,
+    events: Vec<Handler<(Client, Event)>>,
+    errors: Option<Arc<dyn Fn(Error) + Send + Sync>>,
+}
+
+impl Bot {
+    /// A bot with the token given by the developer portal.
+    pub fn new(token: &str) -> Result<Bot> {
+        let http = Http::new(token, &std::env::var("NOOKUP_API").unwrap_or(API.into()))?;
+        Ok(Bot { client: Client { http, me: Default::default(), calls: Default::default() }, commands: HashMap::new(), messages: Vec::new(), ready: Vec::new(), events: Vec::new(), errors: None })
+    }
+
+    /// Reads the token from `NOOKUP_TOKEN`, in the environment or in a `.env` file next to the bot.
+    pub fn from_env() -> Result<Bot> {
+        let file = || {
+            let text = std::fs::read_to_string(".env").ok()?;
+            text.lines().find_map(|l| l.trim().strip_prefix("NOOKUP_TOKEN=").map(|v| v.trim().trim_matches(['"', '\'']).to_string()))
+        };
+        let token = std::env::var("NOOKUP_TOKEN").ok().or_else(file).filter(|t| !t.is_empty());
+        Bot::new(&token.ok_or_else(|| Error::Config("NOOKUP_TOKEN is missing. Put the token of your bot in this environment variable or in a .env file.".into()))?)
+    }
+
+    /// Access to the API without waiting for an event.
+    pub fn client(&self) -> Client {
+        self.client.clone()
+    }
+
+    /// Runs when someone writes the prefix followed by this name, such as `!play`. Capital letters do not matter.
+    pub fn command<F, Fut>(&mut self, name: &str, f: F) -> &mut Self
+    where
+        F: Fn(Context) -> Fut + Send + Sync + 'static,
+        Fut: Future<Output = Result> + Send + 'static,
+    {
+        self.commands.insert(name.to_lowercase(), boxed(f));
+        self
+    }
+    /// Runs for every message the bot receives that is not one of its commands.
+    ///
+    /// Without the "Read all messages" permission, that means messages starting with the prefix, mentions and replies to the bot.
+    pub fn on_message<F, Fut>(&mut self, f: F) -> &mut Self
+    where
+        F: Fn(Context) -> Fut + Send + Sync + 'static,
+        Fut: Future<Output = Result> + Send + 'static,
+    {
+        self.messages.push(boxed(f));
+        self
+    }
+    /// Runs once the bot is connected, and again after each new connection.
+    pub fn on_ready<F, Fut>(&mut self, f: F) -> &mut Self
+    where
+        F: Fn(Client) -> Fut + Send + Sync + 'static,
+        Fut: Future<Output = Result> + Send + 'static,
+    {
+        self.ready.push(boxed(f));
+        self
+    }
+    /// Runs for everything else: votes, reactions, arrivals, calls… See [`Event`].
+    pub fn on_event<F, Fut>(&mut self, f: F) -> &mut Self
+    where
+        F: Fn(Client, Event) -> Fut + Send + Sync + 'static,
+        Fut: Future<Output = Result> + Send + 'static,
+    {
+        self.events.push(boxed(move |(c, e)| f(c, e)));
+        self
+    }
+    /// Receives the errors returned by your functions. They are written to the console otherwise.
+    pub fn on_error(&mut self, f: impl Fn(Error) + Send + Sync + 'static) -> &mut Self {
+        self.errors = Some(Arc::new(f));
+        self
+    }
+
+    fn start<A: Send + 'static>(&self, h: &Handler<A>, a: A) {
+        let (work, errors) = (h(a), self.errors.clone());
+        tokio::spawn(async move {
+            if let Err(e) = work.await {
+                match errors {
+                    Some(f) => f(e),
+                    None => eprintln!("[nookup] {e}"),
+                }
+            }
+        });
+    }
+
+    fn dispatch(&self, e: Event) {
+        match &e {
+            Event::Ready { bot, .. } => {
+                *self.client.me.write().unwrap_or_else(|e| e.into_inner()) = Some(bot.clone());
+                self.ready.iter().for_each(|h| self.start(h, self.client.clone()));
+            }
+            Event::Message(m) => {
+                let prefix = self.client.me().map(|b| b.prefix).unwrap_or_default();
+                let line = m.text.strip_prefix(prefix.as_str()).filter(|_| !prefix.is_empty()).map(str::trim_start);
+                let (name, rest) = line.map(|l| l.split_once(char::is_whitespace).unwrap_or((l, ""))).unwrap_or_default();
+                let ctx = |rest: &str| Context { group: self.client.group(&m.group_id), message: m.clone(), rest: rest.trim().into(), args: rest.split_whitespace().map(Into::into).collect() };
+                match self.commands.get(&name.to_lowercase()).filter(|_| !name.is_empty()) {
+                    Some(h) => self.start(h, ctx(rest)),
+                    None => self.messages.iter().for_each(|h| self.start(h, ctx(&m.text))),
+                }
+            }
+            _ => {}
+        }
+        self.events.iter().for_each(|h| self.start(h, (self.client.clone(), e.clone())));
+    }
+
+    /// Connects the bot and keeps it connected. Returns only if it can no longer work: wrong token, suspended bot,
+    /// or the same bot started somewhere else.
+    pub async fn run(&mut self) -> Result {
+        let mut wait = 1;
+        loop {
+            match self.listen(&mut wait).await {
+                Err(Error::Api(e)) if ["missing_token", "invalid_token", "bot_suspended"].contains(&e.code.as_str()) => return Err(Error::Api(e)),
+                Err(e @ Error::Config(_)) => return Err(e),
+                Err(e) => {
+                    if let Error::Api(a) = &e {
+                        wait = wait.max(a.retry_after.unwrap_or(0.0).ceil() as u64);
+                    }
+                    eprintln!("[nookup] Disconnected: {e}. New attempt in {wait} s.");
+                }
+                Ok(()) => {}
+            }
+            // A little chance, so that all bots do not come back at the same second.
+            sleep(Duration::from_millis(wait * 1000 + u64::from(rand::random::<u16>()) % 1000)).await;
+            wait = (wait * 2).min(60);
+        }
+    }
+
+    async fn listen(&self, wait: &mut u64) -> Result {
+        let (mut ws, _) = timeout(Duration::from_secs(20), connect_async(self.client.http.socket("/gateway")?)).await.map_err(|_| Error::Network("no answer".into()))?.map_err(socket_error)?;
+        loop {
+            // Nookup pings every 25 seconds: a longer silence means the line is cut.
+            let m = timeout(Duration::from_secs(70), ws.next()).await.map_err(|_| Error::Network("the connection was silent for too long".into()))?;
+            match m {
+                Some(Ok(Ws::Text(t))) => {
+                    *wait = 1;
+                    // An event added by a later version of Nookup is ignored.
+                    if let Ok(e) = serde_json::from_str::<Event>(&t) {
+                        self.dispatch(e);
+                    }
+                }
+                Some(Ok(Ws::Close(c))) => {
+                    return Err(match c.map(|c| u16::from(c.code)) {
+                        Some(4003) => Error::Config("This bot was started somewhere else with the same token. Only one can run at a time.".into()),
+                        Some(4004) => Error::Config("The token of this bot was changed. Use the new one.".into()),
+                        Some(4005) => Error::Config("This bot has been suspended by the Nookup team.".into()),
+                        Some(4006) => Error::Config("This bot was deleted.".into()),
+                        Some(4007) => return Ok(()),
+                        _ => Error::Network("connection closed".into()),
+                    })
+                }
+                Some(Ok(_)) => {}
+                Some(Err(e)) => return Err(Error::Network(e.to_string())),
+                None => return Err(Error::Network("connection closed".into())),
+            }
+        }
+    }
+}
+
+/// The bot, seen from your functions. Cheap to clone.
+#[derive(Clone)]
+pub struct Client {
+    /// The whole API.
+    pub http: Http,
+    me: Arc<RwLock<Option<Me>>>,
+    calls: Arc<Mutex<HashMap<String, Call>>>,
+}
+impl Client {
+    /// The bot as it was at its last connection. [`Http::me`] asks Nookup for up-to-date values.
+    pub fn me(&self) -> Option<Me> {
+        self.me.read().unwrap_or_else(|e| e.into_inner()).clone()
+    }
+    /// A group, to act in it.
+    pub fn group(&self, id: &str) -> GroupRef {
+        GroupRef { client: self.clone(), id: id.into() }
+    }
+}
+
+/// A group where the bot can act.
+#[derive(Clone)]
+pub struct GroupRef {
+    pub client: Client,
+    pub id: String,
+}
+impl GroupRef {
+    /// Sends a text, a [`NewMessage`] with files, or a [`NewPoll`](crate::NewPoll).
+    pub async fn send(&self, message: impl Into<NewMessage>) -> Result<Message> {
+        self.client.http.send_message(&self.id, message).await
+    }
+    pub async fn edit(&self, message_id: &str, text: &str) -> Result<Message> {
+        self.client.http.edit_message(&self.id, message_id, text).await
+    }
+    pub async fn delete(&self, message_id: &str) -> Result {
+        self.client.http.delete_message(&self.id, message_id).await
+    }
+    /// Shows that the bot is writing.
+    pub async fn typing(&self) -> Result {
+        self.client.http.typing(&self.id).await
+    }
+    pub async fn info(&self) -> Result<Group> {
+        self.client.http.group(&self.id).await
+    }
+    pub async fn members(&self) -> Result<Vec<Member>> {
+        self.client.http.members(&self.id).await
+    }
+    pub async fn leave(&self) -> Result {
+        self.client.http.leave_group(&self.id).await
+    }
+    /// Joins the call of the group, or returns the one the bot is already in. Someone must have started it.
+    pub async fn join_call(&self) -> Result<Call> {
+        if let Some(c) = self.call() {
+            return Ok(c);
+        }
+        let call = Call::join(self.client.http.clone(), self.id.clone()).await?;
+        self.client.calls.lock().unwrap_or_else(|e| e.into_inner()).insert(self.id.clone(), call.clone());
+        Ok(call)
+    }
+    /// The call the bot is in, if any.
+    pub fn call(&self) -> Option<Call> {
+        let mut calls = self.client.calls.lock().unwrap_or_else(|e| e.into_inner());
+        calls.retain(|_, c| !c.is_closed());
+        calls.get(&self.id).cloned()
+    }
+}
+
+/// A message received by the bot, with everything needed to answer. It also has every function of [`GroupRef`].
+#[derive(Clone)]
+pub struct Context {
+    group: GroupRef,
+    pub message: Message,
+    /// What follows the name of the command.
+    pub rest: String,
+    /// The same, cut at each space.
+    pub args: Vec<String>,
+}
+impl Context {
+    /// Answers the message.
+    pub async fn reply(&self, message: impl Into<NewMessage>) -> Result<Message> {
+        let m: NewMessage = message.into();
+        self.send(m.reply_to(&self.message.id)).await
+    }
+    /// Adds a reaction to the message.
+    pub async fn react(&self, emoji: &str) -> Result {
+        self.client.http.react(&self.id, &self.message.id, emoji).await
+    }
+    pub fn author(&self) -> &User {
+        &self.message.author
+    }
+    /// The author owns the group: handy for sensitive commands.
+    pub async fn author_is_owner(&self) -> Result<bool> {
+        Ok(self.info().await?.owner_id.as_deref() == Some(&self.message.author.id))
+    }
+}
+impl Deref for Context {
+    type Target = GroupRef;
+    fn deref(&self) -> &GroupRef {
+        &self.group
+    }
+}

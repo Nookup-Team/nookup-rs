@@ -1,0 +1,193 @@
+use serde::Deserialize;
+
+/// The bot itself.
+#[derive(Debug, Clone, Deserialize)]
+pub struct Me {
+    pub id: String,
+    pub username: String,
+    pub name: String,
+    pub bio: String,
+    pub prefix: String,
+    pub avatar_url: Option<String>,
+    pub public: bool,
+    pub verified: bool,
+    pub group_count: u32,
+    /// `None` once the bot is verified: no limit.
+    pub group_limit: Option<u32>,
+    pub permissions: Permissions,
+    /// Milliseconds since 1970, like every date of the API.
+    pub created_at: i64,
+}
+
+#[derive(Debug, Clone, Copy, Deserialize)]
+pub struct Permissions {
+    pub read_all_messages: bool,
+    pub listen_to_calls: bool,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+pub struct User {
+    pub id: String,
+    pub username: String,
+    pub name: String,
+    pub bot: bool,
+    #[serde(default)]
+    pub deleted: bool,
+    pub avatar_url: Option<String>,
+}
+
+impl User {
+    /// Text that notifies this person once sent in a message.
+    pub fn mention(&self) -> String {
+        format!("@{}", self.username)
+    }
+}
+
+#[derive(Debug, Clone, Deserialize)]
+pub struct Group {
+    pub id: String,
+    pub name: String,
+    pub owner_id: Option<String>,
+    pub created_at: i64,
+    /// People only: bots are counted in `bot_count`.
+    pub member_count: u32,
+    pub bot_count: u32,
+    pub in_call: bool,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+pub struct Member {
+    #[serde(flatten)]
+    pub user: User,
+    pub online: bool,
+    pub owner: bool,
+    pub joined_at: Option<i64>,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+pub struct Message {
+    pub id: String,
+    pub group_id: String,
+    pub author: User,
+    pub text: String,
+    pub created_at: i64,
+    pub edited_at: Option<i64>,
+    pub reply_to: Option<ReplyTo>,
+    /// The message mentions the bot or replies to it.
+    #[serde(default)]
+    pub mentions_me: bool,
+    #[serde(default)]
+    pub attachments: Vec<Attachment>,
+    pub poll: Option<Poll>,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+pub struct ReplyTo {
+    pub id: String,
+    pub author_id: Option<String>,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+pub struct Attachment {
+    pub id: String,
+    pub name: String,
+    pub mime: Option<String>,
+    pub kind: Option<String>,
+    pub size: u64,
+    pub width: Option<u32>,
+    pub height: Option<u32>,
+    pub url: String,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+pub struct Poll {
+    pub question: String,
+    pub multiple: bool,
+    pub ends_at: i64,
+    pub closed: bool,
+    pub voter_count: u32,
+    pub options: Vec<PollOption>,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+pub struct PollOption {
+    pub id: i64,
+    pub text: String,
+    pub votes: u32,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+pub struct CallParticipant {
+    #[serde(flatten)]
+    pub user: User,
+    pub muted: bool,
+    pub deafened: bool,
+}
+
+/// A track of the bot's own music library, which the speaker of a room can play.
+#[derive(Debug, Clone, Deserialize)]
+pub struct Track {
+    pub id: String,
+    pub name: String,
+    /// Seconds.
+    #[serde(default)]
+    pub duration: Option<f64>,
+}
+
+/// What happens in the groups of the bot. Use it with [`Bot::on_event`](crate::Bot::on_event).
+#[derive(Debug, Clone, Deserialize)]
+#[serde(tag = "event", content = "data")]
+#[non_exhaustive]
+pub enum Event {
+    #[serde(rename = "ready")]
+    Ready { bot: Me, groups: Vec<Group> },
+    #[serde(rename = "message.create")]
+    Message(Message),
+    #[serde(rename = "message.update")]
+    MessageUpdate(Message),
+    #[serde(rename = "message.delete")]
+    MessageDelete { group_id: String, message_id: String },
+    #[serde(rename = "reaction.add")]
+    ReactionAdd { group_id: String, message_id: String, user: User, emoji: String },
+    #[serde(rename = "reaction.remove")]
+    ReactionRemove { group_id: String, message_id: String, user: User, emoji: String },
+    #[serde(rename = "poll.vote")]
+    PollVote {
+        group_id: String,
+        message_id: String,
+        user: User,
+        #[serde(default)]
+        option_ids: Vec<i64>,
+    },
+    #[serde(rename = "poll.end")]
+    PollEnd { group_id: String, question: Option<String>, winners: Vec<String>, votes: u32 },
+    #[serde(rename = "member.join")]
+    MemberJoin { group_id: String, members: Vec<User>, added_by: Option<User> },
+    #[serde(rename = "member.leave")]
+    MemberLeave { group_id: String, member: Option<User>, removed_by: Option<User> },
+    #[serde(rename = "group.join")]
+    GroupJoin { group: Group, added_by: Option<User> },
+    #[serde(rename = "group.leave")]
+    GroupLeave { group_id: String },
+    #[serde(rename = "group.update")]
+    GroupUpdate { group: Group },
+    #[serde(rename = "call.start")]
+    CallStart { group_id: String, started_by: Option<User> },
+    #[serde(rename = "call.update")]
+    CallUpdate { group_id: String, participants: Vec<CallParticipant> },
+    #[serde(rename = "call.end")]
+    CallEnd { group_id: String },
+}
+
+impl Event {
+    /// The group where it happened.
+    pub fn group_id(&self) -> Option<&str> {
+        Some(match self {
+            Event::Ready { .. } => return None,
+            Event::Message(m) | Event::MessageUpdate(m) => &m.group_id,
+            Event::GroupJoin { group, .. } | Event::GroupUpdate { group } => &group.id,
+            Event::MessageDelete { group_id, .. } | Event::ReactionAdd { group_id, .. } | Event::ReactionRemove { group_id, .. } | Event::PollVote { group_id, .. } | Event::PollEnd { group_id, .. }
+            | Event::MemberJoin { group_id, .. } | Event::MemberLeave { group_id, .. } | Event::GroupLeave { group_id } | Event::CallStart { group_id, .. } | Event::CallUpdate { group_id, .. } | Event::CallEnd { group_id } => group_id,
+        })
+    }
+}

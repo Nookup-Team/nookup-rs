@@ -1,0 +1,216 @@
+use std::{path::Path, sync::Arc, time::Duration};
+
+use reqwest::{Method, StatusCode};
+use serde::de::DeserializeOwned;
+use serde_json::{json, Value};
+
+use crate::{error::ApiError, model::*, Error, NewMessage, Result};
+
+/// Direct access to the API. Most bots only need [`Context`](crate::Context), which knows the current group.
+///
+/// Requests refused because the bot is too fast wait for the delay given by Nookup, then are sent again.
+#[derive(Clone)]
+pub struct Http {
+    pub(crate) inner: Arc<Inner>,
+}
+pub(crate) struct Inner {
+    client: reqwest::Client,
+    pub base: String,
+    pub token: String,
+}
+
+/// Longest wait accepted before a request is sent again.
+const MAX_WAIT: f64 = 30.0;
+
+enum Body {
+    None,
+    Json(Value),
+    Raw(Vec<u8>, String),
+}
+
+impl Http {
+    pub fn new(token: &str, base: &str) -> Result<Http> {
+        let token = token.trim().trim_start_matches("Bot ").to_string();
+        if !token.starts_with("nkb_") {
+            return Err(Error::Config("This does not look like a Nookup bot token: it starts with \"nkb_\". Copy it from the developer portal.".into()));
+        }
+        let client = reqwest::Client::builder()
+            .user_agent(concat!("nookup-rs/", env!("CARGO_PKG_VERSION")))
+            .connect_timeout(Duration::from_secs(10))
+            .timeout(Duration::from_secs(120))
+            .build()
+            .map_err(|e| Error::Config(e.to_string()))?;
+        Ok(Http { inner: Arc::new(Inner { client, base: base.trim_end_matches('/').to_string(), token }) })
+    }
+
+    async fn send<T: DeserializeOwned>(&self, method: Method, path: &str, body: Body) -> Result<T> {
+        let mut tries = 0;
+        loop {
+            tries += 1;
+            let mut r = self.inner.client.request(method.clone(), format!("{}{path}", self.inner.base)).header("authorization", format!("Bot {}", self.inner.token));
+            r = match &body {
+                Body::None => r,
+                Body::Json(v) => r.json(v),
+                Body::Raw(bytes, name) => r.header("content-type", "application/octet-stream").header("x-file-name", encode(name)).body(bytes.clone()),
+            };
+            let rep = match r.send().await {
+                Ok(rep) => rep,
+                // Only requests that change nothing are sent again: a message must never arrive twice.
+                Err(_) if method == Method::GET && tries < 3 => {
+                    tokio::time::sleep(Duration::from_millis(500 * tries)).await;
+                    continue;
+                }
+                Err(e) => return Err(Error::Network(e.without_url().to_string())),
+            };
+            let status = rep.status();
+            let bytes = rep.bytes().await.map_err(|e| Error::Network(e.without_url().to_string()))?;
+            if status.is_success() {
+                let text: &[u8] = if status == StatusCode::NO_CONTENT || bytes.is_empty() { b"null" } else { &bytes };
+                return serde_json::from_slice(text).map_err(|e| Error::Network(format!("unexpected answer: {e}")));
+            }
+            let mut e = serde_json::from_slice::<Value>(&bytes).ok().and_then(|v| serde_json::from_value::<ApiError>(v["error"].clone()).ok()).unwrap_or_else(|| ApiError {
+                code: "unavailable".into(),
+                message: "Nookup is unavailable for now.".into(),
+                status: status.as_u16(),
+                retry_after: None,
+                request_id: None,
+            });
+            e.status = status.as_u16();
+            match e.retry_after {
+                Some(wait) if e.code == "rate_limited" && wait <= MAX_WAIT && tries < 6 => tokio::time::sleep(Duration::from_secs_f64(wait.max(0.05) + 0.05)).await,
+                _ if status.is_server_error() && method == Method::GET && tries < 3 => tokio::time::sleep(Duration::from_millis(700 * tries)).await,
+                _ => return Err(Error::Api(e)),
+            }
+        }
+    }
+
+    async fn get<T: DeserializeOwned>(&self, path: &str) -> Result<T> {
+        self.send(Method::GET, path, Body::None).await
+    }
+
+    /// The bot: id, name, picture, number of groups, limit, permissions.
+    pub async fn me(&self) -> Result<Me> {
+        self.get("/me").await
+    }
+    pub async fn set_bio(&self, bio: &str) -> Result<Me> {
+        self.send(Method::PATCH, "/me", Body::Json(json!({ "bio": bio }))).await
+    }
+    pub async fn groups(&self) -> Result<Vec<Group>> {
+        take(self.get("/me/groups").await?, "groups")
+    }
+    pub async fn group(&self, group: &str) -> Result<Group> {
+        self.get(&format!("/groups/{}", encode(group))).await
+    }
+    pub async fn leave_group(&self, group: &str) -> Result {
+        self.send(Method::DELETE, &format!("/groups/{}", encode(group)), Body::None).await
+    }
+    pub async fn members(&self, group: &str) -> Result<Vec<Member>> {
+        take(self.get(&format!("/groups/{}/members", encode(group))).await?, "members")
+    }
+    pub async fn user(&self, user: &str) -> Result<User> {
+        self.get(&format!("/users/{}", encode(user))).await
+    }
+    /// People in the call of a group. Empty when there is no call.
+    pub async fn call_participants(&self, group: &str) -> Result<Vec<CallParticipant>> {
+        take(self.get(&format!("/groups/{}/call", encode(group))).await?, "participants")
+    }
+    pub async fn typing(&self, group: &str) -> Result {
+        self.send(Method::POST, &format!("/groups/{}/typing", encode(group)), Body::None).await
+    }
+
+    /// Sends a message. Its files are uploaded first.
+    pub async fn send_message(&self, group: &str, message: impl Into<NewMessage>) -> Result<Message> {
+        let m: NewMessage = message.into();
+        let mut ids = Vec::new();
+        for f in m.files {
+            let (name, bytes) = f.read().await?;
+            let a: Value = self.send(Method::POST, &format!("/groups/{}/attachments", encode(group)), Body::Raw(bytes, name)).await?;
+            ids.push(a["id"].clone());
+        }
+        let mut body = json!({ "text": m.text });
+        if !ids.is_empty() {
+            body["attachments"] = ids.into();
+        }
+        if let Some(r) = m.reply_to {
+            body["reply_to"] = r.into();
+        }
+        if let Some(p) = m.poll {
+            body = json!({ "poll": { "question": p.question, "options": p.options, "multiple": p.multiple, "duration": p.duration.as_secs() }, "reply_to": body["reply_to"] });
+        }
+        self.send(Method::POST, &format!("/groups/{}/messages", encode(group)), Body::Json(body)).await
+    }
+    pub async fn message(&self, group: &str, message: &str) -> Result<Message> {
+        self.get(&format!("/groups/{}/messages/{}", encode(group), encode(message))).await
+    }
+    /// Latest messages, newest first (100 at most). Needs the "Read all messages" permission.
+    pub async fn history(&self, group: &str, limit: u8, before: Option<&str>) -> Result<Vec<Message>> {
+        let before = before.map(|b| format!("&before={}", encode(b))).unwrap_or_default();
+        take(self.get(&format!("/groups/{}/messages?limit={limit}{before}", encode(group))).await?, "messages")
+    }
+    pub async fn edit_message(&self, group: &str, message: &str, text: &str) -> Result<Message> {
+        self.send(Method::PATCH, &format!("/groups/{}/messages/{}", encode(group), encode(message)), Body::Json(json!({ "text": text }))).await
+    }
+    pub async fn delete_message(&self, group: &str, message: &str) -> Result {
+        self.send(Method::DELETE, &format!("/groups/{}/messages/{}", encode(group), encode(message)), Body::None).await
+    }
+    pub async fn react(&self, group: &str, message: &str, emoji: &str) -> Result {
+        self.send(Method::PUT, &format!("/groups/{}/messages/{}/reactions", encode(group), encode(message)), Body::Json(json!({ "emoji": emoji }))).await
+    }
+    pub async fn unreact(&self, group: &str, message: &str, emoji: &str) -> Result {
+        self.send(Method::DELETE, &format!("/groups/{}/messages/{}/reactions?emoji={}", encode(group), encode(message), encode(emoji)), Body::None).await
+    }
+    /// Closes a poll of the bot before its end.
+    pub async fn end_poll(&self, group: &str, message: &str) -> Result<Message> {
+        self.send(Method::POST, &format!("/groups/{}/messages/{}/poll/end", encode(group), encode(message)), Body::None).await
+    }
+
+    /// The bot's music library, for the speaker of a room.
+    pub async fn music(&self) -> Result<Vec<Track>> {
+        take(self.get("/me/music").await?, "tracks")
+    }
+    pub async fn upload_music(&self, path: impl AsRef<Path>) -> Result<Track> {
+        let path = path.as_ref();
+        let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+        self.send(Method::POST, "/me/music", Body::Raw(tokio::fs::read(path).await?, name)).await
+    }
+    pub async fn delete_music(&self, id: &str) -> Result {
+        self.send(Method::DELETE, &format!("/me/music/{}", encode(id)), Body::None).await
+    }
+
+    /// Address and headers of a WebSocket of the API.
+    pub(crate) fn socket(&self, path: &str) -> Result<tokio_tungstenite::tungstenite::handshake::client::Request> {
+        use tokio_tungstenite::tungstenite::client::IntoClientRequest;
+        let url = format!("{}{path}", self.inner.base.replacen("http", "ws", 1));
+        let mut r = url.into_client_request().map_err(|e| Error::Config(e.to_string()))?;
+        let auth = format!("Bot {}", self.inner.token).parse().map_err(|_| Error::Config("The token contains invalid characters.".into()))?;
+        r.headers_mut().insert("authorization", auth);
+        Ok(r)
+    }
+}
+
+fn take<T: DeserializeOwned>(mut v: Value, key: &str) -> Result<T> {
+    serde_json::from_value(v[key].take()).map_err(|e| Error::Network(format!("unexpected answer: {e}")))
+}
+
+/// Percent-encoding of one path segment, query value or header.
+pub(crate) fn encode(s: &str) -> String {
+    s.bytes().map(|b| if b.is_ascii_alphanumeric() || b"-_.~".contains(&b) { (b as char).to_string() } else { format!("%{b:02X}") }).collect()
+}
+
+/// Error of a refused WebSocket connection, with the reason given by the API.
+pub(crate) fn socket_error(e: tokio_tungstenite::tungstenite::Error) -> Error {
+    use tokio_tungstenite::tungstenite::Error as Ws;
+    match e {
+        Ws::Http(r) => {
+            let status = r.status().as_u16();
+            r.body().as_ref().and_then(|b| serde_json::from_slice::<Value>(b).ok()).and_then(|v| serde_json::from_value::<ApiError>(v["error"].clone()).ok()).map_or_else(
+                || Error::Network(format!("HTTP {status}")),
+                |mut e| {
+                    e.status = status;
+                    Error::Api(e)
+                },
+            )
+        }
+        e => Error::Network(e.to_string()),
+    }
+}

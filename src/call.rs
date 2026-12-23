@@ -1,0 +1,779 @@
+use std::{
+    collections::HashMap,
+    sync::{
+        atomic::{AtomicBool, AtomicU32, Ordering},
+        Arc, Mutex, MutexGuard,
+    },
+    time::Duration,
+};
+
+use futures_util::{SinkExt, StreamExt};
+use serde_json::{json, Value};
+use tokio::{
+    sync::{broadcast, mpsc, watch, Notify},
+    time::{sleep, sleep_until, timeout, Instant},
+};
+use tokio_tungstenite::{connect_async, tungstenite::Message as Ws};
+
+use crate::{
+    crypto::Crypto,
+    http::{encode, socket_error, Http},
+    media::*,
+    model::Track,
+    Error, Result,
+};
+
+/// Someone in the call.
+#[derive(Debug, Clone)]
+pub struct Caller {
+    /// Same id as [`User::id`](crate::User::id).
+    pub id: String,
+    pub bot: bool,
+    pub muted: bool,
+    pub deafened: bool,
+    /// Where they stand in the room, once they have moved.
+    pub position: Option<(f64, f64)>,
+    pub sharing_screen: bool,
+    pub camera_on: bool,
+    slot: u8,
+    account: i64,
+}
+
+/// Places a room can show.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Scene {
+    /// The lounge, by day.
+    Lounge,
+    /// The lounge, at night.
+    LoungeNight,
+    /// The office.
+    Office,
+}
+impl Scene {
+    fn id(self) -> &'static str {
+        match self {
+            Scene::Lounge => "chill",
+            Scene::LoungeNight => "chillnight",
+            Scene::Office => "exec",
+        }
+    }
+    fn of(id: &str) -> Scene {
+        match id {
+            "chillnight" => Scene::LoungeNight,
+            "exec" => Scene::Office,
+            _ => Scene::Lounge,
+        }
+    }
+}
+
+/// What the speaker of the room is playing.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Speaker {
+    pub name: String,
+    pub playing: bool,
+    pub looping: bool,
+    /// Seconds.
+    pub position: f64,
+    /// From 0 to 1.
+    pub volume: f64,
+    source: String,
+    id: String,
+    at: Option<Instant>,
+}
+impl Speaker {
+    fn read(m: &Value) -> Option<Speaker> {
+        let t = m.get("track")?;
+        Some(Speaker {
+            name: t["name"].as_str()?.into(),
+            playing: m["playing"] == true,
+            looping: m["loop"] == true,
+            position: m["pos"].as_f64().unwrap_or(0.0) + if m["playing"] == true { (m["now"].as_f64().unwrap_or(0.0) - m["at"].as_f64().unwrap_or(0.0)).max(0.0) / 1000.0 } else { 0.0 },
+            volume: m["vol"].as_f64().unwrap_or(0.6),
+            source: t["src"].as_str()?.into(),
+            id: t["id"].as_str().unwrap_or("").into(),
+            at: Some(Instant::now()),
+        })
+    }
+    fn now(&self) -> f64 {
+        self.position + self.at.filter(|_| self.playing).map_or(0.0, |a| a.elapsed().as_secs_f64())
+    }
+    fn json(&self) -> Value {
+        json!({ "track": { "src": self.source, "name": self.name, "id": self.id }, "playing": self.playing, "loop": self.looping, "pos": self.now(), "vol": self.volume })
+    }
+}
+
+/// Tracks offered by Nookup in every room.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum BuiltinTrack {
+    Overdrive,
+    BlueHour,
+}
+
+/// What happens in the call. See [`Call::events`].
+#[derive(Debug, Clone)]
+#[non_exhaustive]
+pub enum CallEvent {
+    Joined(Caller),
+    Left(Caller),
+    /// Muted, deafened, moved, or started or stopped sharing.
+    Changed(Caller),
+    SceneChanged(Scene),
+    SpeakerChanged(Option<Speaker>),
+    /// The room chief allowed the bot to manage the room (`true`), or no longer does.
+    ManagerChanged(bool),
+    Closed,
+}
+
+/// Something said in the call: 48,000 samples per second, one channel.
+#[derive(Debug, Clone)]
+pub struct Voice {
+    pub from: Caller,
+    pub samples: Vec<i16>,
+}
+
+/// A picture, or a piece of sound, from someone's shared screen.
+#[derive(Debug, Clone)]
+pub enum ScreenFrame {
+    /// `h264` is `false` for VP8. Decoding must start on a `key` picture.
+    Picture { h264: bool, key: bool, data: Vec<u8> },
+    Sound(Vec<i16>),
+}
+
+struct State {
+    slot: u8,
+    callers: HashMap<u8, Caller>,
+    chief: i64,
+    managers: Vec<i64>,
+    listen: bool,
+    scene: Scene,
+    speaker: Option<Speaker>,
+    crypto: Crypto,
+    voices: Vec<mpsc::Sender<Voice>>,
+    screens: HashMap<u8, (mpsc::Sender<ScreenFrame>, bool)>,
+}
+impl State {
+    fn me(&self) -> i64 {
+        self.callers.get(&self.slot).map_or(0, |c| c.account)
+    }
+}
+
+struct Shared {
+    http: Http,
+    group: String,
+    state: Mutex<State>,
+    out: mpsc::Sender<Ws>,
+    video: tokio::sync::Mutex<Option<mpsc::Sender<Ws>>>,
+    events: broadcast::Sender<CallEvent>,
+    closed: watch::Sender<bool>,
+    playing: Mutex<Option<Playback>>,
+    sharing: Mutex<Option<ScreenShare>>,
+}
+
+/// A call the bot has joined. Clones share the same call.
+#[derive(Clone)]
+pub struct Call(Arc<Shared>);
+
+fn caller(p: &Value) -> Option<Caller> {
+    let xy = |v: &Value| Some((v.get(0)?.as_f64()?, v.get(1)?.as_f64()?));
+    Some(Caller {
+        id: p["uid"].as_str().unwrap_or("").into(),
+        bot: p["bot"] == true,
+        muted: p["muted"] == true,
+        deafened: p["deaf"] == true,
+        position: xy(&p["pos"]),
+        sharing_screen: p["streams"]["screen"].is_object(),
+        camera_on: p["streams"]["cam"].is_object(),
+        slot: u8::try_from(p["slot"].as_u64()?).ok()?,
+        account: p["id"].as_i64()?,
+    })
+}
+
+impl Call {
+    pub(crate) async fn join(http: Http, group: String) -> Result<Call> {
+        let (ws, _) = timeout(Duration::from_secs(20), connect_async(http.socket(&format!("/call?g={}", encode(&group)))?)).await.map_err(|_| Error::Network("the call did not answer".into()))?.map_err(socket_error)?;
+        let (mut tx, mut rx) = ws.split();
+        let hello = loop {
+            match timeout(Duration::from_secs(15), rx.next()).await {
+                Ok(Some(Ok(Ws::Text(t)))) => {
+                    let v: Value = serde_json::from_str(&t)?;
+                    if v["t"] == "hello" {
+                        break v;
+                    }
+                }
+                Ok(Some(Ok(Ws::Ping(_)))) => {}
+                _ => return Err(Error::CallClosed),
+            }
+        };
+        let slot = hello["slot"].as_u64().and_then(|s| u8::try_from(s).ok()).ok_or(Error::CallClosed)?;
+        let callers: HashMap<u8, Caller> = hello["peers"].as_array().into_iter().flatten().filter_map(caller).map(|c| (c.slot, c)).collect();
+        let (out, mut to_send) = mpsc::channel::<Ws>(512);
+        let call = Call(Arc::new(Shared {
+            http,
+            group,
+            state: Mutex::new(State {
+                slot,
+                callers,
+                chief: hello["chief"].as_i64().unwrap_or(0),
+                managers: hello["managers"].as_array().into_iter().flatten().filter_map(Value::as_i64).collect(),
+                listen: hello["listen"] == true,
+                scene: Scene::of(hello["scene"].as_str().unwrap_or("")),
+                speaker: Speaker::read(&hello["music"]),
+                crypto: Crypto::new(slot),
+                voices: Vec::new(),
+                screens: HashMap::new(),
+            }),
+            out,
+            video: Default::default(),
+            events: broadcast::channel(256).0,
+            closed: watch::channel(false).0,
+            playing: Default::default(),
+            sharing: Default::default(),
+        }));
+        let keys: Vec<Value> = {
+            let s = call.state();
+            s.callers.keys().filter(|k| **k != slot).map(|k| s.crypto.announce(*k)).collect()
+        };
+        for k in keys {
+            call.say(k)?;
+        }
+        tokio::spawn(async move {
+            while let Some(m) = to_send.recv().await {
+                let bye = matches!(m, Ws::Close(_));
+                if tx.send(m).await.is_err() || bye {
+                    break;
+                }
+            }
+        });
+        let c = call.clone();
+        tokio::spawn(async move {
+            let mut ears = HashMap::new();
+            // The server pings every 25 seconds: a longer silence means the line is cut.
+            while let Ok(Some(Ok(m))) = timeout(Duration::from_secs(70), rx.next()).await {
+                match m {
+                    Ws::Text(t) => {
+                        if let Ok(v) = serde_json::from_str(&t) {
+                            c.read(&v, &mut ears);
+                        }
+                    }
+                    Ws::Binary(b) => c.hear(&b, &mut ears),
+                    Ws::Close(_) => break,
+                    _ => {}
+                }
+            }
+            c.end();
+        });
+        Ok(call)
+    }
+
+    fn state(&self) -> MutexGuard<'_, State> {
+        self.0.state.lock().unwrap_or_else(|e| e.into_inner())
+    }
+    fn say(&self, v: Value) -> Result {
+        if self.is_closed() {
+            return Err(Error::CallClosed);
+        }
+        self.0.out.try_send(Ws::text(v.to_string())).map_err(|_| Error::CallClosed)
+    }
+    fn end(&self) {
+        if self.0.closed.send_replace(true) {
+            return;
+        }
+        if let Some(p) = self.0.playing.lock().unwrap_or_else(|e| e.into_inner()).take() {
+            p.stop();
+        }
+        if let Some(p) = self.0.sharing.lock().unwrap_or_else(|e| e.into_inner()).take() {
+            p.stop();
+        }
+        {
+            let mut s = self.state();
+            s.voices.clear();
+            s.screens.clear();
+        }
+        let _ = self.0.events.send(CallEvent::Closed);
+    }
+
+    fn read(&self, m: &Value, ears: &mut HashMap<u8, Decoder>) {
+        let mut s = self.state();
+        let slot = m["slot"].as_u64().and_then(|x| u8::try_from(x).ok());
+        let mut answers = Vec::new();
+        let mut events = Vec::new();
+        match m["t"].as_str().unwrap_or("") {
+            "join" => {
+                if let Some(c) = caller(&m["peer"]) {
+                    s.crypto.forget(c.slot);
+                    answers.push(s.crypto.announce(c.slot));
+                    ears.remove(&c.slot);
+                    s.callers.insert(c.slot, c.clone());
+                    events.push(CallEvent::Joined(c));
+                }
+            }
+            "leave" => {
+                if let Some(slot) = slot {
+                    answers = s.crypto.left(slot);
+                    ears.remove(&slot);
+                    s.screens.remove(&slot);
+                    events.extend(s.callers.remove(&slot).map(CallEvent::Left));
+                }
+            }
+            "e2ee" => answers.extend(s.crypto.receive(m)),
+            "chief" => s.chief = m["id"].as_i64().unwrap_or(0),
+            "managers" => {
+                let me = s.me();
+                let before = s.managers.contains(&me);
+                s.managers = m["ids"].as_array().into_iter().flatten().filter_map(Value::as_i64).collect();
+                let now = s.managers.contains(&me);
+                if now != before {
+                    events.push(CallEvent::ManagerChanged(now));
+                }
+            }
+            "scene" => {
+                s.scene = Scene::of(m["id"].as_str().unwrap_or(""));
+                events.push(CallEvent::SceneChanged(s.scene));
+            }
+            "music" => {
+                s.speaker = Speaker::read(&m["m"]);
+                events.push(CallEvent::SpeakerChanged(s.speaker.clone()));
+            }
+            t @ ("pos" | "flags" | "stream") => {
+                let mut stopped = None;
+                if let Some(c) = slot.and_then(|x| s.callers.get_mut(&x)) {
+                    match t {
+                        "pos" => c.position = m["x"].as_f64().zip(m["y"].as_f64()),
+                        "flags" => (c.muted, c.deafened) = (m["muted"] == true, m["deaf"] == true),
+                        _ if m["kind"] == "screen" => {
+                            c.sharing_screen = m["on"] == true;
+                            stopped = (!c.sharing_screen).then_some(c.slot);
+                        }
+                        _ => c.camera_on = m["on"] == true,
+                    }
+                    events.push(CallEvent::Changed(c.clone()));
+                }
+                if let Some(x) = stopped {
+                    s.screens.remove(&x);
+                } else if let (Some((_, h264)), "stream", true) = (slot.and_then(|x| s.screens.get_mut(&x)), t, m["kind"] == "screen") {
+                    *h264 = m["codec"] == "avc";
+                }
+            }
+            _ => {}
+        }
+        drop(s);
+        for a in answers {
+            let _ = self.say(a);
+        }
+        for e in events {
+            let _ = self.0.events.send(e);
+        }
+    }
+
+    fn hear(&self, frame: &[u8], ears: &mut HashMap<u8, Decoder>) {
+        let mut s = self.state();
+        s.voices.retain(|v| !v.is_closed());
+        if s.voices.is_empty() || frame.is_empty() {
+            return;
+        }
+        let (Some(from), Some(packet)) = (s.callers.get(&frame[0]).cloned(), s.crypto.open(frame, 1)) else { return };
+        if !ears.contains_key(&frame[0]) {
+            let Some(d) = Decoder::new() else { return };
+            ears.insert(frame[0], d);
+        }
+        let Some(samples) = ears.get_mut(&frame[0]).and_then(|d| d.decode(&packet)) else { return };
+        for v in &s.voices {
+            // A bot that is too slow loses sound rather than memory.
+            let _ = v.try_send(Voice { from: from.clone(), samples: samples.clone() });
+        }
+    }
+
+    // ---- The call ----
+
+    /// Id of the group.
+    pub fn group_id(&self) -> &str {
+        &self.0.group
+    }
+    /// Everyone in the call, the bot included.
+    pub fn callers(&self) -> Vec<Caller> {
+        self.state().callers.values().cloned().collect()
+    }
+    /// Someone in the call, from their id.
+    pub fn caller(&self, user_id: &str) -> Option<Caller> {
+        self.state().callers.values().find(|c| c.id == user_id).cloned()
+    }
+    /// What happens in the call from now on.
+    pub fn events(&self) -> broadcast::Receiver<CallEvent> {
+        self.0.events.subscribe()
+    }
+    pub fn is_closed(&self) -> bool {
+        *self.0.closed.borrow()
+    }
+    /// Waits for the end of the call. A bot left alone is removed after 30 seconds.
+    pub async fn closed(&self) {
+        let _ = self.0.closed.subscribe().wait_for(|c| *c).await;
+    }
+    pub async fn leave(&self) {
+        let _ = self.0.out.send(Ws::Close(None)).await;
+        self.end();
+    }
+    pub fn set_muted(&self, muted: bool) -> Result {
+        self.say(json!({ "t": "flags", "muted": muted, "deaf": false }))
+    }
+
+    // ---- Sound ----
+
+    /// Plays a sound in the call: a file, a link or samples. It replaces the one already playing.
+    ///
+    /// The sound continues on its own. Keep the [`Playback`] to pause it, change its volume or wait for its end.
+    pub async fn play(&self, audio: impl Into<Audio>) -> Result<Playback> {
+        if self.is_closed() {
+            return Err(Error::CallClosed);
+        }
+        let mut pcm = Pcm::open(audio.into())?;
+        let mut next = pcm.next().await?;
+        let p = Playback(Arc::new(Control { paused: AtomicBool::new(false), volume: AtomicU32::new(1f32.to_bits()), wake: Notify::new(), done: watch::channel(false).0 }));
+        if let Some(old) = self.0.playing.lock().unwrap_or_else(|e| e.into_inner()).replace(p.clone()) {
+            old.stop();
+        }
+        let mut encoder = Encoder::new(64_000)?;
+        let (call, control) = (self.clone(), p.clone());
+        tokio::spawn(async move {
+            let mut due = Instant::now();
+            while let Some(mut f) = next {
+                if control.is_done() || call.is_closed() {
+                    break;
+                }
+                if control.0.paused.load(Ordering::Relaxed) {
+                    let _ = timeout(Duration::from_millis(500), control.0.wake.notified()).await;
+                    (due, next) = (Instant::now(), Some(f));
+                    continue;
+                }
+                let volume = f32::from_bits(control.0.volume.load(Ordering::Relaxed));
+                if volume != 1.0 {
+                    f.iter_mut().for_each(|s| *s = (*s as f32 * volume).clamp(-32768.0, 32767.0) as i16);
+                }
+                let packet = encoder.encode(&f);
+                sleep_until(due).await;
+                call.send_sound(level(&f), &packet);
+                due += Duration::from_millis(20);
+                // After a cut in the source, start again from now instead of sending everything at once.
+                if due + Duration::from_millis(200) < Instant::now() {
+                    due = Instant::now();
+                }
+                next = tokio::select! {
+                    n = pcm.next() => n.ok().flatten(),
+                    _ = control.finished() => None,
+                };
+            }
+            control.stop();
+        });
+        Ok(p)
+    }
+    fn send_sound(&self, level: u8, packet: &[u8]) {
+        if packet.is_empty() {
+            return;
+        }
+        let sealed = self.state().crypto.seal(&[level], packet);
+        let _ = self.0.out.try_send(Ws::binary(sealed));
+    }
+
+    /// Hears what people say. Needs the "Listen to calls" permission of the developer portal.
+    pub fn listen(&self) -> Result<mpsc::Receiver<Voice>> {
+        let mut s = self.state();
+        if !s.listen {
+            return Err(Error::MissingListenPermission);
+        }
+        let (tx, rx) = mpsc::channel(256);
+        s.voices.push(tx);
+        Ok(rx)
+    }
+
+    // ---- Screen ----
+
+    async fn video_line(&self) -> Result<mpsc::Sender<Ws>> {
+        let mut line = self.0.video.lock().await;
+        if let Some(l) = line.as_ref().filter(|l| !l.is_closed()) {
+            return Ok(l.clone());
+        }
+        let (ws, _) = connect_async(self.0.http.socket(&format!("/call?g={}&v=1", encode(&self.0.group)))?).await.map_err(socket_error)?;
+        let (mut tx, mut rx) = ws.split();
+        let (out, mut to_send) = mpsc::channel::<Ws>(120);
+        let call = self.clone();
+        tokio::spawn(async move {
+            while let Some(m) = to_send.recv().await {
+                if tx.send(m).await.is_err() {
+                    break;
+                }
+            }
+        });
+        tokio::spawn(async move {
+            let mut closed = call.0.closed.subscribe();
+            let mut ears: HashMap<u8, Decoder> = HashMap::new();
+            loop {
+                let m = tokio::select! {
+                    m = rx.next() => m,
+                    _ = closed.changed() => None,
+                };
+                match m {
+                    Some(Ok(Ws::Binary(b))) => call.see(&b, &mut ears),
+                    Some(Ok(Ws::Close(_))) | Some(Err(_)) | None => break,
+                    _ => {}
+                }
+            }
+            // Without its sender, the other half stops too and the line closes.
+            call.0.video.lock().await.take();
+        });
+        *line = Some(out.clone());
+        Ok(out)
+    }
+    fn see(&self, frame: &[u8], ears: &mut HashMap<u8, Decoder>) {
+        if frame.len() < 4 || frame[1] == 1 {
+            return;
+        }
+        let s = self.state();
+        let Some((to, h264)) = s.screens.get(&frame[0]) else { return };
+        let Some(data) = s.crypto.open(frame, 2) else { return };
+        let out = if frame[1] == 2 {
+            if !ears.contains_key(&frame[0]) {
+                let Some(d) = Decoder::new() else { return };
+                ears.insert(frame[0], d);
+            }
+            ears.get_mut(&frame[0]).and_then(|d| d.decode(&data)).map(ScreenFrame::Sound)
+        } else {
+            Some(ScreenFrame::Picture { h264: *h264, key: frame[2] == 1, data })
+        };
+        if let Some(f) = out {
+            let _ = to.try_send(f);
+        }
+    }
+
+    /// Shares a screen in the call: a video, a link, the screen of the machine or pictures drawn by the bot.
+    pub async fn share_screen(&self, video: impl Into<Video>) -> Result<ScreenShare> {
+        if self.is_closed() {
+            return Err(Error::CallClosed);
+        }
+        let video: Video = video.into();
+        let (w, h, sound) = (video.width, video.height, video.sound());
+        let mut pictures = Vp8::open(video).await?;
+        let line = self.video_line().await?;
+        let share = ScreenShare(Arc::new(watch::channel(false).0));
+        if let Some(old) = self.0.sharing.lock().unwrap_or_else(|e| e.into_inner()).replace(share.clone()) {
+            old.stop();
+        }
+        self.say(json!({ "t": "stream", "kind": "screen", "on": true, "w": w, "h": h, "codec": "vp8" }))?;
+        let start = Instant::now() + Duration::from_millis(100);
+        if let Some(mut pcm) = sound.and_then(|a| Pcm::open(a).ok()) {
+            let (call, share, line) = (self.clone(), share.clone(), line.clone());
+            tokio::spawn(async move {
+                let Ok(mut encoder) = Encoder::new(96_000) else { return };
+                let mut due = start;
+                // A video without sound ends here at once, and that is fine.
+                while let Ok(Some(f)) = pcm.next().await {
+                    sleep_until(due).await;
+                    if share.is_done() || call.is_closed() {
+                        break;
+                    }
+                    let sealed = call.state().crypto.seal(&[2, 0], &encoder.encode(&f));
+                    let _ = line.try_send(Ws::binary(sealed));
+                    due += Duration::from_millis(20);
+                }
+            });
+        }
+        let (call, handle) = (self.clone(), share.clone());
+        tokio::spawn(async move {
+            let (mut lost, mut first) = (false, None);
+            loop {
+                let p = tokio::select! {
+                    p = pictures.next() => p,
+                    _ = handle.finished() => None,
+                };
+                let Some(p) = p else { break };
+                let zero = *first.get_or_insert(p.seconds);
+                sleep_until(start + Duration::from_secs_f64((p.seconds - zero).max(0.0))).await;
+                if handle.is_done() || call.is_closed() {
+                    break;
+                }
+                // When the line is full, wait for the next full picture: the ones in between could not be shown.
+                if lost && !p.key {
+                    continue;
+                }
+                let sealed = call.state().crypto.seal(&[0, p.key as u8], &p.data);
+                lost = line.try_send(Ws::binary(sealed)).is_err();
+                if line.is_closed() {
+                    break;
+                }
+            }
+            pictures.stop().await;
+            handle.stop();
+            let last = {
+                let mut s = call.0.sharing.lock().unwrap_or_else(|e| e.into_inner());
+                let mine = s.as_ref().is_some_and(|x| Arc::ptr_eq(&x.0, &handle.0));
+                if mine {
+                    s.take();
+                }
+                mine
+            };
+            if last {
+                let _ = call.say(json!({ "t": "stream", "kind": "screen", "on": false }));
+            }
+        });
+        Ok(share)
+    }
+
+    /// Receives the screen shared by someone. Needs the "Listen to calls" permission.
+    pub async fn watch_screen(&self, user_id: &str) -> Result<mpsc::Receiver<ScreenFrame>> {
+        let c = self.caller(user_id).filter(|c| c.sharing_screen).ok_or_else(|| Error::Other("This person is not sharing their screen.".into()))?;
+        if !self.state().listen {
+            return Err(Error::MissingListenPermission);
+        }
+        self.video_line().await?;
+        let (tx, rx) = mpsc::channel(240);
+        self.state().screens.insert(c.slot, (tx, false));
+        self.say(json!({ "t": "watch", "slot": c.slot, "kind": "screen", "on": true }))?;
+        Ok(rx)
+    }
+
+    // ---- The room ----
+
+    /// Moves the bot in the room at once. The room is 2,400 wide and 1,500 high.
+    pub fn move_to(&self, x: f64, y: f64) -> Result {
+        if !(x.is_finite() && y.is_finite()) {
+            return Err(Error::Other("A position must be a real number.".into()));
+        }
+        let (x, y) = (x.clamp(0.0, 2400.0), y.clamp(0.0, 1500.0));
+        self.say(json!({ "t": "pos", "x": x, "y": y }))?;
+        let mut s = self.state();
+        let slot = s.slot;
+        if let Some(c) = s.callers.get_mut(&slot) {
+            c.position = Some((x, y));
+        }
+        Ok(())
+    }
+    /// Makes the bot walk to a place, and returns once it is there.
+    pub async fn walk_to(&self, x: f64, y: f64) -> Result {
+        let slot = self.state().slot;
+        let from = self.state().callers.get(&slot).and_then(|c| c.position).unwrap_or((1200.0, 750.0));
+        let steps = ((x - from.0).hypot(y - from.1) / 12.0).ceil().clamp(1.0, 300.0);
+        for i in 1..=steps as u32 {
+            let k = i as f64 / steps;
+            self.move_to(from.0 + (x - from.0) * k, from.1 + (y - from.1) * k)?;
+            sleep(Duration::from_millis(40)).await;
+        }
+        Ok(())
+    }
+    /// The room chief allowed this bot to manage the room: place, speaker, distance and speed.
+    pub fn can_manage_room(&self) -> bool {
+        let s = self.state();
+        let me = s.me();
+        s.managers.contains(&me) || s.chief == me
+    }
+    fn manage(&self, v: Value) -> Result {
+        if self.can_manage_room() { self.say(v) } else { Err(Error::NotRoomManager) }
+    }
+    pub fn scene(&self) -> Scene {
+        self.state().scene
+    }
+    /// Changes the place shown by the room. Room managers only.
+    pub fn set_scene(&self, scene: Scene) -> Result {
+        self.manage(json!({ "t": "scene", "id": scene.id() }))
+    }
+    /// With proximity, people hear each other according to their distance. Room managers only.
+    pub fn set_proximity(&self, on: bool) -> Result {
+        self.manage(json!({ "t": "prox", "v": on }))
+    }
+    /// Walking speed in the room, from 0 to 5. Room managers only.
+    pub fn set_speed(&self, speed: u8) -> Result {
+        self.manage(json!({ "t": "speed", "v": speed.min(5) }))
+    }
+    /// What the speaker of the room is playing.
+    pub fn speaker(&self) -> Option<Speaker> {
+        self.state().speaker.clone().map(|s| Speaker { position: s.now(), at: Some(Instant::now()), ..s })
+    }
+    fn speaker_start(&self, source: String, name: &str, id: &str) -> Result {
+        let volume = self.speaker().map_or(0.6, |s| s.volume);
+        self.manage(json!({ "t": "music", "m": { "track": { "src": source, "name": name, "id": id }, "playing": true, "loop": false, "pos": 0, "vol": volume } }))
+    }
+    /// Plays a track of the bot's library on the speaker of the room (see [`Http::upload_music`]). Room managers only.
+    pub fn speaker_play(&self, track: &Track) -> Result {
+        self.speaker_start(format!("/api/music/{}", track.id), &track.name, &track.id)
+    }
+    pub fn speaker_play_builtin(&self, track: BuiltinTrack) -> Result {
+        match track {
+            BuiltinTrack::Overdrive => self.speaker_start("/music/overdrive.mp3".into(), "Overdrive", "overdrive"),
+            BuiltinTrack::BlueHour => self.speaker_start("/music/blue-hour.mp3".into(), "Blue Hour", "blue-hour"),
+        }
+    }
+    fn speaker_change(&self, f: impl FnOnce(&mut Speaker)) -> Result {
+        let mut s = self.speaker().ok_or_else(|| Error::Other("The speaker is not playing anything.".into()))?;
+        f(&mut s);
+        s.at = None;
+        self.manage(json!({ "t": "music", "m": s.json() }))
+    }
+    pub fn speaker_pause(&self) -> Result {
+        self.speaker_change(|s| s.playing = false)
+    }
+    pub fn speaker_resume(&self) -> Result {
+        self.speaker_change(|s| s.playing = true)
+    }
+    /// From 0 to 1.
+    pub fn speaker_volume(&self, volume: f64) -> Result {
+        self.speaker_change(|s| s.volume = volume.clamp(0.0, 1.0))
+    }
+    /// Seconds from the start of the track.
+    pub fn speaker_seek(&self, seconds: f64) -> Result {
+        self.speaker_change(|s| s.position = seconds.max(0.0))
+    }
+    pub fn speaker_loop(&self, on: bool) -> Result {
+        self.speaker_change(|s| s.looping = on)
+    }
+    pub fn speaker_stop(&self) -> Result {
+        self.manage(json!({ "t": "music", "m": null }))
+    }
+}
+
+struct Control {
+    paused: AtomicBool,
+    volume: AtomicU32,
+    wake: Notify,
+    done: watch::Sender<bool>,
+}
+
+/// A sound being played. Dropping it does not stop the sound.
+#[derive(Clone)]
+pub struct Playback(Arc<Control>);
+impl Playback {
+    pub fn pause(&self) {
+        self.0.paused.store(true, Ordering::Relaxed);
+    }
+    pub fn resume(&self) {
+        self.0.paused.store(false, Ordering::Relaxed);
+        self.0.wake.notify_one();
+    }
+    /// 1 is the original volume, 0.5 half of it, 2 at most.
+    pub fn set_volume(&self, volume: f32) {
+        self.0.volume.store(volume.clamp(0.0, 2.0).to_bits(), Ordering::Relaxed);
+    }
+    pub fn stop(&self) {
+        self.0.done.send_replace(true);
+        self.0.wake.notify_one();
+    }
+    pub fn is_done(&self) -> bool {
+        *self.0.done.borrow()
+    }
+    /// Waits for the end of the sound.
+    pub async fn finished(&self) {
+        let _ = self.0.done.subscribe().wait_for(|d| *d).await;
+    }
+}
+
+/// A screen being shared. Dropping it does not stop the sharing.
+#[derive(Clone)]
+pub struct ScreenShare(Arc<watch::Sender<bool>>);
+impl ScreenShare {
+    pub fn stop(&self) {
+        self.0.send_replace(true);
+    }
+    pub fn is_done(&self) -> bool {
+        *self.0.borrow()
+    }
+    /// Waits for the end of the video.
+    pub async fn finished(&self) {
+        let _ = self.0.subscribe().wait_for(|d| *d).await;
+    }
+}

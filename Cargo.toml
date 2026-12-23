@@ -1,0 +1,28 @@
+[package]
+name = "nookup"
+version = "0.1.0"
+edition = "2021"
+rust-version = "1.85"
+description = "Create bots for Nookup: messages, polls, files, calls, sound, screen sharing and rooms."
+license = "MIT"
+homepage = "https://nookup.me/docs/bots"
+keywords = ["nookup", "bot", "chat", "voice"]
+categories = ["api-bindings", "asynchronous"]
+
+[dependencies]
+aes-gcm = "0.10"
+base64 = "0.22"
+futures-util = { version = "0.3", default-features = false, features = ["sink", "std"] }
+hkdf = "0.12"
+p256 = { version = "0.13", features = ["ecdh"] }
+rand = "0.8"
+reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+sha2 = "0.10"
+tokio = { version = "1", features = ["fs", "io-util", "macros", "process", "rt-multi-thread", "sync", "time"] }
+tokio-tungstenite = { version = "0.29", features = ["rustls-tls-webpki-roots"] }
+unsafe-libopus = "0.2"
+
+[dev-dependencies]
+tokio = { version = "1", features = ["full"] }
