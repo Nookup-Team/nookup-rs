@@ -34,7 +34,7 @@ You can also write `NOOKUP_TOKEN=…` in a `.env` file next to `Cargo.toml`. Nev
 | Sound in a call | `ctx.join_call().await?.play("song.mp3").await?` |
 | Hearing people | `call.listen()?` |
 | Screen sharing | `call.share_screen("film.mp4").await?` |
-| Rooms | `call.walk_to(900.0, 600.0)`, `call.set_scene(Scene::Office)`, `call.speaker_play(&track)` |
+| Rooms | `call.walk_to(700.0, 850.0)`, `call.set_scene(Scene::ExecutiveDecisions)`, `call.speaker_play(&track)` |
 
 Calls are end-to-end encrypted, for bots too: the module takes care of it.
 

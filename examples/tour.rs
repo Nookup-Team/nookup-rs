@@ -10,7 +10,7 @@ const HELP: &str = "**Commands**
 `!film <link>` a video as a shared screen
 `!record` listens for five seconds and tells who spoke
 `!walk` a walk in the room
-`!night` the lounge at night (the room chief must allow it)
+`!night` the room at night (the room chief must allow it)
 `!speaker` music on the speaker (same)
 `!bye` leaves the call";
 
@@ -77,13 +77,13 @@ async fn main() -> Result {
     });
     bot.command("walk", |ctx| async move {
         let call = ctx.join_call().await?;
-        for (x, y) in [(900.0, 600.0), (1500.0, 600.0), (1200.0, 900.0)] {
+        for (x, y) in [(700.0, 850.0), (1300.0, 850.0), (1000.0, 850.0)] {
             call.walk_to(x, y).await?;
         }
-        Ok(())
+        call.sit()
     });
     bot.command("night", |ctx| async move {
-        match ctx.join_call().await?.set_scene(Scene::LoungeNight) {
+        match ctx.join_call().await?.set_scene(Scene::ChillquartersNight) {
             Err(Error::NotRoomManager) => ctx.reply("The room chief has to allow me first.").await.map(|_| ()),
             r => r,
         }

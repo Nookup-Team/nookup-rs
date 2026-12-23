@@ -42,26 +42,31 @@ pub struct Caller {
 /// Places a room can show.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Scene {
-    /// The lounge, by day.
-    Lounge,
-    /// The lounge, at night.
-    LoungeNight,
-    /// The office.
-    Office,
+    Chillquarters,
+    ChillquartersNight,
+    ExecutiveDecisions,
 }
 impl Scene {
     fn id(self) -> &'static str {
         match self {
-            Scene::Lounge => "chill",
-            Scene::LoungeNight => "chillnight",
-            Scene::Office => "exec",
+            Scene::Chillquarters => "chill",
+            Scene::ChillquartersNight => "chillnight",
+            Scene::ExecutiveDecisions => "exec",
         }
     }
     fn of(id: &str) -> Scene {
         match id {
-            "chillnight" => Scene::LoungeNight,
-            "exec" => Scene::Office,
-            _ => Scene::Lounge,
+            "chillnight" => Scene::ChillquartersNight,
+            "exec" => Scene::ExecutiveDecisions,
+            _ => Scene::Chillquarters,
+        }
+    }
+    /// Where the seats of this place are.
+    pub fn seats(self) -> [(f64, f64); 8] {
+        match self {
+            Scene::Chillquarters => [(855.0, 345.0), (1017.0, 332.0), (1155.0, 320.0), (733.0, 520.0), (1252.0, 518.0), (845.0, 660.0), (1012.0, 712.0), (1157.0, 645.0)],
+            Scene::ChillquartersNight => [(741.0, 308.0), (934.0, 294.0), (1098.0, 278.0), (596.0, 515.0), (1213.0, 512.0), (730.0, 682.0), (927.0, 745.0), (1097.0, 665.0)],
+            Scene::ExecutiveDecisions => [(837.0, 345.0), (982.0, 332.0), (1153.0, 340.0), (712.0, 500.0), (1245.0, 488.0), (845.0, 668.0), (985.0, 683.0), (1178.0, 643.0)],
         }
     }
 }
@@ -236,6 +241,8 @@ impl Call {
         for k in keys {
             call.say(k)?;
         }
+        // Someone without a place is not shown in the room.
+        call.sit()?;
         tokio::spawn(async move {
             while let Some(m) = to_send.recv().await {
                 let bye = matches!(m, Ws::Close(_));
@@ -297,6 +304,7 @@ impl Call {
         let slot = m["slot"].as_u64().and_then(|x| u8::try_from(x).ok());
         let mut answers = Vec::new();
         let mut events = Vec::new();
+        let mut seat = false;
         match m["t"].as_str().unwrap_or("") {
             "join" => {
                 if let Some(c) = caller(&m["peer"]) {
@@ -328,6 +336,9 @@ impl Call {
             }
             "scene" => {
                 s.scene = Scene::of(m["id"].as_str().unwrap_or(""));
+                // Everyone starts again from a seat of the new place.
+                s.callers.values_mut().for_each(|c| c.position = None);
+                seat = true;
                 events.push(CallEvent::SceneChanged(s.scene));
             }
             "music" => {
@@ -359,6 +370,9 @@ impl Call {
         drop(s);
         for a in answers {
             let _ = self.say(a);
+        }
+        if seat {
+            let _ = self.sit();
         }
         for e in events {
             let _ = self.0.events.send(e);
@@ -631,12 +645,23 @@ impl Call {
 
     // ---- The room ----
 
-    /// Moves the bot in the room at once. The room is 2,400 wide and 1,500 high.
+    /// Puts the bot on a free seat. It is done for you when the bot joins and when the place changes.
+    pub fn sit(&self) -> Result {
+        let (x, y) = {
+            let s = self.state();
+            let taken: Vec<_> = s.callers.values().filter(|c| c.slot != s.slot).filter_map(|c| c.position).collect();
+            let seats = s.scene.seats();
+            let start = s.slot as usize;
+            (0..seats.len()).map(|i| seats[(start + i) % seats.len()]).find(|p| taken.iter().all(|t| (t.0 - p.0).hypot(t.1 - p.1) > 96.0)).unwrap_or((1000.0, 850.0))
+        };
+        self.move_to(x, y)
+    }
+    /// Moves the bot in the room at once. The room is about 2,000 wide and 1,000 high.
     pub fn move_to(&self, x: f64, y: f64) -> Result {
         if !(x.is_finite() && y.is_finite()) {
             return Err(Error::Other("A position must be a real number.".into()));
         }
-        let (x, y) = (x.clamp(0.0, 2400.0), y.clamp(0.0, 1500.0));
+        let (x, y) = (x.clamp(0.0, 2000.0), y.clamp(0.0, 1000.0));
         self.say(json!({ "t": "pos", "x": x, "y": y }))?;
         let mut s = self.state();
         let slot = s.slot;
@@ -648,7 +673,7 @@ impl Call {
     /// Makes the bot walk to a place, and returns once it is there.
     pub async fn walk_to(&self, x: f64, y: f64) -> Result {
         let slot = self.state().slot;
-        let from = self.state().callers.get(&slot).and_then(|c| c.position).unwrap_or((1200.0, 750.0));
+        let from = self.state().callers.get(&slot).and_then(|c| c.position).unwrap_or((1000.0, 850.0));
         let steps = ((x - from.0).hypot(y - from.1) / 12.0).ceil().clamp(1.0, 300.0);
         for i in 1..=steps as u32 {
             let k = i as f64 / steps;

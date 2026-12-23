@@ -332,8 +332,8 @@ impl Vp8 {
         }
         let rate = format!("{}k", v.kbps);
         c.args(["-an", "-vf", &format!("fps={fps},scale={w}:{h}:force_original_aspect_ratio=decrease,pad={w}:{h}:(ow-iw)/2:(oh-ih)/2,format=yuv420p")])
-            // A full picture every two seconds: someone who starts watching never waits longer.
-            .args(["-c:v", "libvpx", "-deadline", "realtime", "-cpu-used", "8", "-lag-in-frames", "0", "-auto-alt-ref", "0", "-g", &(fps * 2).to_string()])
+            // A full picture every second: someone who starts watching never waits longer.
+            .args(["-c:v", "libvpx", "-deadline", "realtime", "-cpu-used", "8", "-lag-in-frames", "0", "-auto-alt-ref", "0", "-g", &fps.to_string()])
             .args(["-b:v", &rate, "-maxrate", &rate, "-bufsize", &rate, "-threads", "4", "-flush_packets", "1", "-f", "ivf", "pipe:1"]);
         let mut child = launch(c)?;
         if let (Some(mut from), Some(mut to)) = (pictures, child.stdin.take()) {
