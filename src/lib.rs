@@ -35,10 +35,12 @@ mod call;
 mod crypto;
 mod error;
 mod http;
+mod interaction;
 mod media;
 mod message;
 mod model;
 mod permission;
+mod rich;
 mod slash;
 
 pub use bot::{Bot, Client, Context, GroupRef};
@@ -49,9 +51,11 @@ pub use media::{Audio, Video, SAMPLE_RATE};
 pub use message::{NewMessage, NewPoll, PollDuration};
 pub use model::*;
 pub use permission::Permission;
-pub use slash::{CommandUse, Slash, SlashContext};
+pub use interaction::{ButtonClick, Interaction, ModalSubmit};
+pub use rich::{Button, Embed, EmbedAuthor, EmbedField, EmbedFooter, Modal};
+pub use slash::{CommandUse, Slash};
 
 /// Everything most bots need.
 pub mod prelude {
-    pub use crate::{Audio, Bot, Call, CallEvent, Client, Context, Error, Event, NewMessage, NewPoll, Permission, PollDuration, Result, Scene, SlashContext, Video};
+    pub use crate::{Audio, Bot, Button, Call, CallEvent, Client, Context, Embed, Error, Event, Interaction, Modal, NewMessage, NewPoll, Permission, PollDuration, Result, Scene, Video};
 }

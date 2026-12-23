@@ -18,7 +18,8 @@ use crate::{
     call::Call,
     http::{socket_error, Http},
     model::*,
-    slash::{Slash, SlashContext},
+    interaction::{handler, Interaction},
+    slash::Slash,
     Error, NewMessage, Permission, Result,
 };
 
@@ -53,7 +54,9 @@ pub struct Bot {
     client: Client,
     commands: HashMap<String, Handler<Context>>,
     /// Name, description sent to Nookup, function.
-    slash: Vec<(String, serde_json::Value, Handler<SlashContext>)>,
+    slash: Vec<(String, serde_json::Value, Handler<Interaction>)>,
+    buttons: HashMap<String, Handler<Interaction>>,
+    modals: HashMap<String, Handler<Interaction>>,
     messages: Vec<Handler<Context>>,
     ready: Vec<Handler<Client>>,
     events: Vec<Handler<(Client, Event)>>,
@@ -67,7 +70,7 @@ impl Bot {
     pub fn new(token: &str) -> Result<Bot> {
         let http = Http::new(token, &std::env::var("NOOKUP_API").unwrap_or(API.into()))?;
         http.declare(0);
-        Ok(Bot { declared: None, fatal: mpsc::unbounded_channel().0, client: Client { http, me: Default::default(), calls: Default::default() }, commands: HashMap::new(), slash: Vec::new(), messages: Vec::new(), ready: Vec::new(), events: Vec::new(), errors: None })
+        Ok(Bot { declared: None, fatal: mpsc::unbounded_channel().0, client: Client { http, me: Default::default(), calls: Default::default() }, commands: HashMap::new(), slash: Vec::new(), buttons: HashMap::new(), modals: HashMap::new(), messages: Vec::new(), ready: Vec::new(), events: Vec::new(), errors: None })
     }
 
     /// Reads the token from `NOOKUP_TOKEN`, in the environment or in a `.env` file next to the bot.
@@ -123,7 +126,47 @@ impl Bot {
     pub fn slash(&mut self, name: &str, description: &str) -> Slash<'_> {
         Slash::new(self, name, description)
     }
-    pub(crate) fn add_slash(&mut self, name: String, command: serde_json::Value, handler: Handler<SlashContext>) {
+    /// Runs when someone clicks a [`Button`](crate::Button) with this id, or with this id followed by `:` and anything else.
+    ///
+    /// ```no_run
+    /// # use nookup::{Bot, Button, NewMessage};
+    /// # let mut bot = Bot::from_env().unwrap();
+    /// bot.command("poke", |ctx| async move {
+    ///     ctx.reply(NewMessage::text("Click!").button(Button::new("poke:1", "Poke"))).await?;
+    ///     Ok(())
+    /// });
+    /// bot.button("poke", |ctx| async move { ctx.reply(format!("{} poked number {}", ctx.user.name, ctx.arg)).await });
+    /// ```
+    pub fn button<F, Fut, T>(&mut self, id: &str, f: F) -> &mut Self
+    where
+        F: Fn(Interaction) -> Fut + Send + Sync + 'static,
+        Fut: Future<Output = Result<T>> + Send + 'static,
+        T: Send + 'static,
+    {
+        self.buttons.insert(id.into(), handler(f));
+        self
+    }
+    /// Runs when someone fills in a [`Modal`](crate::Modal) with this id, or with this id followed by `:` and anything else.
+    pub fn modal<F, Fut, T>(&mut self, id: &str, f: F) -> &mut Self
+    where
+        F: Fn(Interaction) -> Fut + Send + Sync + 'static,
+        Fut: Future<Output = Result<T>> + Send + 'static,
+        T: Send + 'static,
+    {
+        self.modals.insert(id.into(), handler(f));
+        self
+    }
+    fn interact(&self, kind: &str, handlers: &HashMap<String, Handler<Interaction>>, i: Interaction) {
+        match handlers.get(&i.name) {
+            Some(h) => self.start(h, i),
+            None if self.events.is_empty() => {
+                eprintln!("[nookup] Nothing answers the {kind} \"{0}\". Add bot.{kind}(\"{0}\", ...) to your code.", i.name);
+                tokio::spawn(async move { i.client.http.finish_interaction(&i.group_id(), &i.id, true).await });
+            }
+            None => {}
+        }
+    }
+    pub(crate) fn add_slash(&mut self, name: String, command: serde_json::Value, handler: Handler<Interaction>) {
         self.slash.retain(|(n, ..)| *n != name);
         self.slash.push((name, command, handler));
     }
@@ -212,9 +255,11 @@ impl Bot {
             }
             Event::Command(u) => {
                 if let Some((.., h)) = self.slash.iter().find(|(n, ..)| *n == u.command) {
-                    self.start(h, SlashContext::new(self.client.group(&u.group_id), u.clone()));
+                    self.start(h, Interaction::new(self.client.group(&u.group_id), u.id.clone(), &u.command, u.user.clone(), None, u.options.clone()));
                 }
             }
+            Event::Button(c) => self.interact("button", &self.buttons, Interaction::new(self.client.group(&c.group_id), c.id.clone(), &c.button, c.user.clone(), c.message.clone(), HashMap::new())),
+            Event::Modal(c) => self.interact("modal", &self.modals, Interaction::new(self.client.group(&c.group_id), c.id.clone(), &c.modal, c.user.clone(), c.message.clone(), c.values.clone())),
             _ => {}
         }
         self.events.iter().for_each(|h| self.start(h, (self.client.clone(), e.clone())));
@@ -314,8 +359,9 @@ impl GroupRef {
     pub async fn send(&self, message: impl Into<NewMessage>) -> Result<Message> {
         self.client.http.send_message(&self.id, message).await
     }
-    pub async fn edit(&self, message_id: &str, text: &str) -> Result<Message> {
-        self.client.http.edit_message(&self.id, message_id, text).await
+    /// Replaces a message of the bot: its text, its embeds and its buttons.
+    pub async fn edit(&self, message_id: &str, message: impl Into<NewMessage>) -> Result<Message> {
+        self.client.http.edit_message(&self.id, message_id, message).await
     }
     pub async fn delete(&self, message_id: &str) -> Result {
         self.client.http.delete_message(&self.id, message_id).await

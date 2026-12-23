@@ -1,8 +1,8 @@
 use std::{path::PathBuf, time::Duration};
 
-use crate::Result;
+use crate::{Button, Embed, Result};
 
-/// A message to send: text with Markdown, files, a poll, a reply.
+/// A message to send: text with Markdown, files, embeds, buttons, a poll, a reply.
 ///
 /// ```
 /// use nookup::NewMessage;
@@ -16,6 +16,8 @@ pub struct NewMessage {
     pub(crate) files: Vec<File>,
     pub(crate) reply_to: Option<String>,
     pub(crate) poll: Option<NewPoll>,
+    pub(crate) embeds: Vec<Embed>,
+    pub(crate) buttons: Vec<Button>,
 }
 
 impl NewMessage {
@@ -30,6 +32,16 @@ impl NewMessage {
     /// Adds a file made by the bot.
     pub fn bytes(mut self, name: impl Into<String>, bytes: impl Into<Vec<u8>>) -> Self {
         self.files.push(File::Bytes(name.into(), bytes.into()));
+        self
+    }
+    /// Adds an embed (5 at most).
+    pub fn embed(mut self, embed: Embed) -> Self {
+        self.embeds.push(embed);
+        self
+    }
+    /// Adds a button under the message (15 at most).
+    pub fn button(mut self, button: Button) -> Self {
+        self.buttons.push(button);
         self
     }
     /// Id of the message to answer.
@@ -52,6 +64,11 @@ impl From<String> for NewMessage {
 impl From<&String> for NewMessage {
     fn from(t: &String) -> Self {
         NewMessage::text(t.as_str())
+    }
+}
+impl From<Embed> for NewMessage {
+    fn from(e: Embed) -> Self {
+        NewMessage::default().embed(e)
     }
 }
 impl From<NewPoll> for NewMessage {

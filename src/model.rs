@@ -88,6 +88,10 @@ pub struct Message {
     #[serde(default)]
     pub attachments: Vec<Attachment>,
     pub poll: Option<Poll>,
+    #[serde(default)]
+    pub embeds: Vec<crate::Embed>,
+    #[serde(default)]
+    pub buttons: Vec<crate::Button>,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -155,6 +159,12 @@ pub enum Event {
     /// Someone used a `/` command. [`Bot::slash`](crate::Bot::slash) is simpler.
     #[serde(rename = "command.use")]
     Command(crate::CommandUse),
+    /// Someone clicked a button. [`Bot::button`](crate::Bot::button) is simpler.
+    #[serde(rename = "button.click")]
+    Button(crate::ButtonClick),
+    /// Someone filled in a window. [`Bot::modal`](crate::Bot::modal) is simpler.
+    #[serde(rename = "modal.submit")]
+    Modal(crate::ModalSubmit),
     #[serde(rename = "message.update")]
     MessageUpdate(Message),
     #[serde(rename = "message.delete")]
@@ -198,6 +208,8 @@ impl Event {
             Event::Ready { .. } => return None,
             Event::Message(m) | Event::MessageUpdate(m) => &m.group_id,
             Event::Command(c) => &c.group_id,
+            Event::Button(c) => &c.group_id,
+            Event::Modal(c) => &c.group_id,
             Event::GroupJoin { group, .. } | Event::GroupUpdate { group } => &group.id,
             Event::MessageDelete { group_id, .. } | Event::ReactionAdd { group_id, .. } | Event::ReactionRemove { group_id, .. } | Event::PollVote { group_id, .. } | Event::PollEnd { group_id, .. }
             | Event::MemberJoin { group_id, .. } | Event::MemberLeave { group_id, .. } | Event::GroupLeave { group_id } | Event::CallStart { group_id, .. } | Event::CallUpdate { group_id, .. } | Event::CallEnd { group_id } => group_id,

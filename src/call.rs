@@ -697,6 +697,14 @@ impl Call {
         self.0.http.need(Permission::ManageRooms)?;
         if self.can_manage_room() { self.say(v) } else { Err(Error::NotRoomManager) }
     }
+    /// Removes someone from the call, from their id. Room managers only, and never the room chief. The person can come back.
+    pub fn kick(&self, user_id: &str) -> Result {
+        let who = self.caller(user_id).ok_or("This person is not in the call.")?;
+        if who.account == self.state().chief {
+            return Err("The room chief cannot be removed from the call.".into());
+        }
+        self.manage(json!({ "t": "kick", "id": user_id }))
+    }
     pub fn scene(&self) -> Scene {
         self.state().scene
     }

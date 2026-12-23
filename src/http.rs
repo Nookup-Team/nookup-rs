@@ -11,7 +11,15 @@ use reqwest::{Method, StatusCode};
 use serde::de::DeserializeOwned;
 use serde_json::{json, Value};
 
-use crate::{error::ApiError, model::*, Error, NewMessage, Permission, Result};
+use crate::{error::ApiError, model::*, Error, Modal, NewMessage, Permission, Result};
+
+/// What replaces a message. Files and polls stay as they are.
+fn content(m: NewMessage) -> Result<Value> {
+    if !m.files.is_empty() || m.poll.is_some() {
+        return Err("Only the text, the embeds and the buttons of a message can change.".into());
+    }
+    Ok(json!({ "text": m.text, "embeds": m.embeds, "buttons": m.buttons }))
+}
 
 /// Direct access to the API. Most bots only need [`Context`](crate::Context), which knows the current group.
 ///
@@ -141,7 +149,7 @@ impl Http {
     async fn post_message<T: DeserializeOwned>(&self, group: &str, to: &str, m: NewMessage) -> Result<T> {
         if m.poll.is_some() {
             self.need(Permission::CreatePolls)?;
-        } else if !m.text.trim().is_empty() || m.files.is_empty() {
+        } else if !m.text.trim().is_empty() || m.files.is_empty() || !m.embeds.is_empty() || !m.buttons.is_empty() {
             self.need(Permission::SendMessages)?;
         }
         if !m.files.is_empty() {
@@ -153,7 +161,7 @@ impl Http {
             let a: Value = self.send(Method::POST, &format!("/groups/{}/attachments", encode(group)), Body::Raw(bytes, name)).await?;
             ids.push(a["id"].clone());
         }
-        let mut body = json!({ "text": m.text });
+        let mut body = json!({ "text": m.text, "embeds": m.embeds, "buttons": m.buttons });
         if !ids.is_empty() {
             body["attachments"] = ids.into();
         }
@@ -170,18 +178,35 @@ impl Http {
     pub async fn set_commands(&self, commands: &[Value]) -> Result {
         self.send::<Value>(Method::PUT, "/me/commands", Body::Json(json!({ "commands": commands }))).await.map(|_| ())
     }
-    /// Answers a `/` command in the group.
-    pub async fn reply_command(&self, group: &str, command_use: &str, message: impl Into<NewMessage>) -> Result<Message> {
-        take(self.post_message(group, &format!("commands/{}/reply", encode(command_use)), message.into()).await?, "message")
+    /// Answers a `/` command, a click or a filled in window, in the group.
+    pub async fn reply_interaction(&self, group: &str, id: &str, message: impl Into<NewMessage>) -> Result<Message> {
+        take(self.post_message(group, &format!("interactions/{}/reply", encode(id)), message.into()).await?, "message")
     }
-    /// Answers a `/` command with a text that only the person who used it sees.
-    pub async fn reply_command_private(&self, group: &str, command_use: &str, text: &str) -> Result {
+    async fn interaction<T: DeserializeOwned>(&self, group: &str, id: &str, action: &str, body: Value) -> Result<T> {
+        self.send(Method::POST, &format!("/groups/{}/interactions/{}/{action}", encode(group), encode(id)), Body::Json(body)).await
+    }
+    /// Answers with a text or embeds that only this person sees.
+    pub async fn reply_interaction_private(&self, group: &str, id: &str, message: impl Into<NewMessage>) -> Result {
         self.need(Permission::SendMessages)?;
-        self.send::<Value>(Method::POST, &format!("/groups/{}/commands/{}/reply", encode(group), encode(command_use)), Body::Json(json!({ "text": text, "private": true }))).await.map(|_| ())
+        let m: NewMessage = message.into();
+        if !m.files.is_empty() || m.poll.is_some() || !m.buttons.is_empty() {
+            return Err("A private reply only accepts a text and embeds.".into());
+        }
+        self.interaction::<Value>(group, id, "reply", json!({ "text": m.text, "embeds": m.embeds, "private": true })).await.map(|_| ())
     }
-    /// Tells the app that a `/` command is over and will get no answer.
-    pub async fn finish_command(&self, group: &str, command_use: &str, failed: bool) -> Result {
-        self.send(Method::POST, &format!("/groups/{}/commands/{}/done", encode(group), encode(command_use)), Body::Json(json!({ "failed": failed }))).await
+    /// Replaces the message that holds the button.
+    pub async fn update_interaction(&self, group: &str, id: &str, message: impl Into<NewMessage>) -> Result<Message> {
+        self.need(Permission::SendMessages)?;
+        self.interaction(group, id, "update", content(message.into())?).await
+    }
+    /// Opens a window to fill in.
+    pub async fn open_modal(&self, group: &str, id: &str, modal: &Modal) -> Result {
+        self.need(Permission::SendMessages)?;
+        self.interaction(group, id, "modal", serde_json::to_value(modal)?).await
+    }
+    /// Tells the app that no answer will come.
+    pub async fn finish_interaction(&self, group: &str, id: &str, failed: bool) -> Result {
+        self.interaction(group, id, "done", json!({ "failed": failed })).await
     }
     pub async fn message(&self, group: &str, message: &str) -> Result<Message> {
         self.get(&format!("/groups/{}/messages/{}", encode(group), encode(message))).await
@@ -192,9 +217,10 @@ impl Http {
         let before = before.map(|b| format!("&before={}", encode(b))).unwrap_or_default();
         take(self.get(&format!("/groups/{}/messages?limit={limit}{before}", encode(group))).await?, "messages")
     }
-    pub async fn edit_message(&self, group: &str, message: &str, text: &str) -> Result<Message> {
+    /// Replaces the text, the embeds and the buttons of a message of the bot.
+    pub async fn edit_message(&self, group: &str, message: &str, new: impl Into<NewMessage>) -> Result<Message> {
         self.need(Permission::SendMessages)?;
-        self.send(Method::PATCH, &format!("/groups/{}/messages/{}", encode(group), encode(message)), Body::Json(json!({ "text": text }))).await
+        self.send(Method::PATCH, &format!("/groups/{}/messages/{}", encode(group), encode(message)), Body::Json(content(new.into())?)).await
     }
     pub async fn delete_message(&self, group: &str, message: &str) -> Result {
         self.send(Method::DELETE, &format!("/groups/{}/messages/{}", encode(group), encode(message)), Body::None).await
