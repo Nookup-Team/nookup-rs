@@ -4,7 +4,7 @@ meta:
   update_url: 'https://nookup.me/portal/eggs/egg-nookup-bot.yaml'
 exported_at: '2026-12-23T12:00:00+01:00'
 name: 'Nookup bot'
-author: Nookup
+author: noreply@nookup.me
 uuid: 5d0f6c0e-3b7a-4f0c-9a55-6e2f1b8c7d41
 description: "Runs a Nookup bot written in Rust. ffmpeg is included for calls. Give at least 1.5 GB of memory and 3 GB of disk: the bot is compiled on the server."
 image: null
