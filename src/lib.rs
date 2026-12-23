@@ -44,7 +44,7 @@ mod rich;
 mod slash;
 
 pub use bot::{Bot, Client, Context, GroupRef};
-pub use call::{BuiltinTrack, Call, CallEvent, Caller, Playback, Scene, ScreenFrame, ScreenShare, Speaker, Voice};
+pub use call::{BuiltinTrack, Call, CallEvent, Caller, Collisions, Playback, Scene, ScreenFrame, ScreenShare, Speaker, Voice};
 pub use error::{ApiError, Error, Result};
 pub use http::Http;
 pub use media::{Audio, Video, SAMPLE_RATE};
@@ -57,5 +57,5 @@ pub use slash::{CommandUse, Slash};
 
 /// Everything most bots need.
 pub mod prelude {
-    pub use crate::{Audio, Bot, Button, Call, CallEvent, Client, Context, Embed, Error, Event, Interaction, Modal, NewMessage, NewPoll, Permission, PollDuration, Result, Scene, Status, Video};
+    pub use crate::{Audio, Bot, Button, Call, CallEvent, Client, Collisions, Context, Embed, Error, Event, Interaction, Modal, NewMessage, NewPoll, Permission, PollDuration, Result, Scene, Status, Video};
 }

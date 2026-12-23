@@ -71,6 +71,25 @@ impl Scene {
     }
 }
 
+/// What the bot goes around in the room. Everything by default.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Collisions {
+    /// The table, the plants and the other objects.
+    pub furniture: bool,
+    pub seats: bool,
+    pub people: bool,
+}
+impl Collisions {
+    pub const ALL: Collisions = Collisions { furniture: true, seats: true, people: true };
+    /// The bot goes through everything.
+    pub const NONE: Collisions = Collisions { furniture: false, seats: false, people: false };
+}
+impl Default for Collisions {
+    fn default() -> Self {
+        Self::ALL
+    }
+}
+
 /// What the speaker of the room is playing.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Speaker {
@@ -155,6 +174,7 @@ struct State {
     crypto: Crypto,
     voices: Vec<mpsc::Sender<Voice>>,
     screens: HashMap<u8, (mpsc::Sender<ScreenFrame>, bool)>,
+    walks: HashMap<u32, tokio::sync::oneshot::Sender<()>>,
 }
 impl State {
     fn me(&self) -> i64 {
@@ -226,7 +246,7 @@ impl Call {
                 speaker: Speaker::read(&hello["music"]),
                 crypto: Crypto::new(slot),
                 voices: Vec::new(),
-                screens: HashMap::new(),
+                screens: HashMap::new(), walks: HashMap::new(),
             }),
             out,
             video: Default::default(),
@@ -335,6 +355,11 @@ impl Call {
                     events.push(CallEvent::ManagerChanged(now));
                 }
             }
+            "walked" => {
+                if let Some(done) = m["id"].as_u64().and_then(|id| s.walks.remove(&(id as u32))) {
+                    let _ = done.send(());
+                }
+            }
             "scene" => {
                 s.scene = Scene::of(m["id"].as_str().unwrap_or(""));
                 // Everyone starts again from a seat of the new place.
@@ -348,6 +373,7 @@ impl Call {
             }
             t @ ("pos" | "flags" | "stream") => {
                 let mut stopped = None;
+                let mine = slot == Some(s.slot);
                 if let Some(c) = slot.and_then(|x| s.callers.get_mut(&x)) {
                     match t {
                         "pos" => c.position = m["x"].as_f64().zip(m["y"].as_f64()),
@@ -358,7 +384,10 @@ impl Call {
                         }
                         _ => c.camera_on = m["on"] == true,
                     }
-                    events.push(CallEvent::Changed(c.clone()));
+                    // The bot's own steps are not news.
+                    if !(mine && t == "pos") {
+                        events.push(CallEvent::Changed(c.clone()));
+                    }
                 }
                 if let Some(x) = stopped {
                     s.screens.remove(&x);
@@ -662,6 +691,7 @@ impl Call {
         self.move_to(x, y)
     }
     /// Moves the bot in the room at once. The room is about 2,000 wide and 1,000 high.
+    /// On furniture, a seat or someone, the bot is put at the nearest free place. The exact place of a seat makes it sit.
     pub fn move_to(&self, x: f64, y: f64) -> Result {
         if !(x.is_finite() && y.is_finite()) {
             return Err(Error::Other("A position must be a real number.".into()));
@@ -675,17 +705,28 @@ impl Call {
         }
         Ok(())
     }
-    /// Makes the bot walk to a place, and returns once it is there.
+    /// Chooses what the bot goes around, until it leaves the call. `Collisions::NONE` lets it go through everything.
+    pub fn set_collisions(&self, on: Collisions) -> Result {
+        self.say(json!({ "t": "collisions", "furniture": on.furniture, "seats": on.seats, "people": on.people }))
+    }
+    /// Makes the bot walk to a place, and returns once it is there. It goes around the furniture, the seats and the people.
+    /// When the place is taken, it stops right next to it. Another move cancels this one.
     pub async fn walk_to(&self, x: f64, y: f64) -> Result {
-        let slot = self.state().slot;
-        let from = self.state().callers.get(&slot).and_then(|c| c.position).unwrap_or((1000.0, 850.0));
-        let steps = ((x - from.0).hypot(y - from.1) / 12.0).ceil().clamp(1.0, 300.0);
-        for i in 1..=steps as u32 {
-            let k = i as f64 / steps;
-            self.move_to(from.0 + (x - from.0) * k, from.1 + (y - from.1) * k)?;
-            sleep(Duration::from_millis(40)).await;
+        if !(x.is_finite() && y.is_finite()) {
+            return Err(Error::Other("A position must be a real number.".into()));
         }
-        Ok(())
+        let (id, (tx, rx)) = (rand::random::<u32>(), tokio::sync::oneshot::channel());
+        self.state().walks.insert(id, tx);
+        let sent = self.say(json!({ "t": "walk", "id": id, "x": x, "y": y }));
+        if sent.is_ok() {
+            tokio::select! {
+                _ = rx => {}
+                _ = self.closed() => {}
+                _ = sleep(Duration::from_secs(60)) => {}
+            }
+        }
+        self.state().walks.remove(&id);
+        sent
     }
     /// The room chief allowed this bot to manage the room: place, speaker, distance and speed.
     pub fn can_manage_room(&self) -> bool {
