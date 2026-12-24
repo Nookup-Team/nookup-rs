@@ -58,6 +58,7 @@ pub struct Bot {
     buttons: HashMap<String, Handler<Interaction>>,
     modals: HashMap<String, Handler<Interaction>>,
     messages: Vec<Handler<Context>>,
+    directs: Vec<Handler<DirectContext>>,
     ready: Vec<Handler<Client>>,
     events: Vec<Handler<(Client, Event)>>,
     errors: Option<Arc<dyn Fn(Error) + Send + Sync>>,
@@ -71,7 +72,7 @@ impl Bot {
     pub fn new(token: &str) -> Result<Bot> {
         let http = Http::new(token, &std::env::var("NOOKUP_API").unwrap_or(API.into()))?;
         http.declare(0);
-        Ok(Bot { declared: None, status: None, fatal: mpsc::unbounded_channel().0, client: Client { http, me: Default::default(), calls: Default::default() }, commands: HashMap::new(), slash: Vec::new(), buttons: HashMap::new(), modals: HashMap::new(), messages: Vec::new(), ready: Vec::new(), events: Vec::new(), errors: None })
+        Ok(Bot { declared: None, status: None, fatal: mpsc::unbounded_channel().0, client: Client { http, me: Default::default(), calls: Default::default() }, commands: HashMap::new(), slash: Vec::new(), buttons: HashMap::new(), modals: HashMap::new(), messages: Vec::new(), directs: Vec::new(), ready: Vec::new(), events: Vec::new(), errors: None })
     }
 
     /// Reads the token from `NOOKUP_TOKEN`, in the environment or in a `.env` file next to the bot.
@@ -185,6 +186,24 @@ impl Bot {
         self.messages.push(boxed(f));
         self
     }
+    /// Runs when someone writes to the bot in private. It needs the "Send direct messages" permission.
+    ///
+    /// ```no_run
+    /// # use nookup::Bot;
+    /// # let mut bot = Bot::from_env().unwrap();
+    /// bot.on_direct_message(|dm| async move {
+    ///     dm.reply(format!("You wrote: {}", dm.message.text)).await?;
+    ///     Ok(())
+    /// });
+    /// ```
+    pub fn on_direct_message<F, Fut>(&mut self, f: F) -> &mut Self
+    where
+        F: Fn(DirectContext) -> Fut + Send + Sync + 'static,
+        Fut: Future<Output = Result> + Send + 'static,
+    {
+        self.directs.push(boxed(f));
+        self
+    }
     /// Status the bot takes when it connects.
     ///
     /// ```no_run
@@ -275,6 +294,7 @@ impl Bot {
                     None => self.messages.iter().for_each(|h| self.start(h, ctx(&m.text))),
                 }
             }
+            Event::DirectMessage(m) => self.directs.iter().for_each(|h| self.start(h, DirectContext { client: self.client.clone(), message: m.clone() })),
             Event::Command(u) => {
                 if let Some((.., h)) = self.slash.iter().find(|(n, ..)| *n == u.command) {
                     self.start(h, Interaction::new(self.client.group(&u.group_id), u.id.clone(), &u.command, u.user.clone(), None, u.options.clone()));
@@ -370,6 +390,10 @@ impl Client {
     pub async fn set_status(&self, status: Status) -> Result<Me> {
         self.http.set_status(status).await
     }
+    /// Writes in private to someone who shares a group with the bot. `user` is an id, such as `ctx.author().id`.
+    pub async fn send_direct(&self, user: &str, message: impl Into<NewMessage>) -> Result<DirectMessage> {
+        self.http.send_direct_message(user, message).await
+    }
     /// A group, to act in it.
     pub fn group(&self, id: &str) -> GroupRef {
         GroupRef { client: self.clone(), id: id.into() }
@@ -421,6 +445,31 @@ impl GroupRef {
         let mut calls = self.client.calls.lock().unwrap_or_else(|e| e.into_inner());
         calls.retain(|_, c| !c.is_closed());
         calls.get(&self.id).cloned()
+    }
+}
+
+/// A private message received by the bot.
+#[derive(Clone)]
+pub struct DirectContext {
+    pub client: Client,
+    pub message: DirectMessage,
+}
+impl DirectContext {
+    /// Answers the message.
+    pub async fn reply(&self, message: impl Into<NewMessage>) -> Result<DirectMessage> {
+        let m: NewMessage = message.into();
+        self.send(m.reply_to(&self.message.id)).await
+    }
+    /// Writes in the conversation, without quoting the message.
+    pub async fn send(&self, message: impl Into<NewMessage>) -> Result<DirectMessage> {
+        self.client.send_direct(&self.message.user.id, message).await
+    }
+    /// Shows that the bot is writing.
+    pub async fn typing(&self) -> Result {
+        self.client.http.direct_typing(&self.message.user.id).await
+    }
+    pub fn author(&self) -> &User {
+        &self.message.author
     }
 }
 

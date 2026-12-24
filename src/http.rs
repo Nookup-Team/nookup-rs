@@ -177,6 +177,35 @@ impl Http {
         self.send(Method::POST, &format!("/groups/{}/{to}", encode(group)), Body::Json(body)).await
     }
 
+    /// Writes in private to someone who shares a group with the bot. It accepts text and files.
+    pub async fn send_direct_message(&self, user: &str, message: impl Into<NewMessage>) -> Result<DirectMessage> {
+        let m: NewMessage = message.into();
+        self.need(Permission::SendDirectMessages)?;
+        if m.poll.is_some() || !m.embeds.is_empty() || !m.buttons.is_empty() {
+            return Err(Error::Config("A direct message accepts text and files, but no poll, embed or button.".into()));
+        }
+        if !m.files.is_empty() {
+            self.need(Permission::SendFiles)?;
+        }
+        let user = encode(user);
+        let mut ids = Vec::new();
+        for f in m.files {
+            let (name, bytes) = f.read().await?;
+            let a: Value = self.send(Method::POST, &format!("/users/{user}/attachments"), Body::Raw(bytes, name)).await?;
+            ids.push(a["id"].clone());
+        }
+        self.send(Method::POST, &format!("/users/{user}/messages"), Body::Json(json!({ "text": m.text, "attachments": ids, "reply_to": m.reply_to }))).await
+    }
+    pub async fn edit_direct_message(&self, user: &str, message: &str, text: &str) -> Result<DirectMessage> {
+        self.send(Method::PATCH, &format!("/users/{}/messages/{}", encode(user), encode(message)), Body::Json(json!({ "text": text }))).await
+    }
+    pub async fn delete_direct_message(&self, user: &str, message: &str) -> Result {
+        self.send(Method::DELETE, &format!("/users/{}/messages/{}", encode(user), encode(message)), Body::None).await
+    }
+    pub async fn direct_typing(&self, user: &str) -> Result {
+        self.send(Method::POST, &format!("/users/{}/typing", encode(user)), Body::None).await
+    }
+
     /// Replaces the `/` commands of the bot. [`Bot::slash`](crate::Bot::slash) does it for you.
     pub async fn set_commands(&self, commands: &[Value]) -> Result {
         self.send::<Value>(Method::PUT, "/me/commands", Body::Json(json!({ "commands": commands }))).await.map(|_| ())

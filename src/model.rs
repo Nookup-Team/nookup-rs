@@ -56,6 +56,7 @@ pub struct Permissions {
     pub listen_to_calls: bool,
     pub manage_rooms: bool,
     pub delete_messages: bool,
+    pub send_direct_messages: bool,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -177,6 +178,22 @@ pub struct Track {
     pub duration: Option<f64>,
 }
 
+/// A private message between the bot and someone.
+#[derive(Debug, Clone, Deserialize)]
+pub struct DirectMessage {
+    pub id: String,
+    /// The person the bot talks with, whoever wrote the message.
+    pub user: User,
+    pub author: User,
+    /// Empty when the message only contains files.
+    pub text: String,
+    pub created_at: i64,
+    pub edited_at: Option<i64>,
+    pub reply_to: Option<ReplyTo>,
+    #[serde(default)]
+    pub attachments: Vec<Attachment>,
+}
+
 /// What happens in the groups of the bot. Use it with [`Bot::on_event`](crate::Bot::on_event).
 #[derive(Debug, Clone, Deserialize)]
 #[serde(tag = "event", content = "data")]
@@ -195,6 +212,9 @@ pub enum Event {
     /// Someone filled in a window. [`Bot::modal`](crate::Bot::modal) is simpler.
     #[serde(rename = "modal.submit")]
     Modal(crate::ModalSubmit),
+    /// Someone wrote to the bot in private. [`Bot::on_direct_message`](crate::Bot::on_direct_message) is simpler.
+    #[serde(rename = "direct_message.create")]
+    DirectMessage(DirectMessage),
     #[serde(rename = "message.update")]
     MessageUpdate(Message),
     #[serde(rename = "message.delete")]
@@ -235,7 +255,7 @@ impl Event {
     /// The group where it happened.
     pub fn group_id(&self) -> Option<&str> {
         Some(match self {
-            Event::Ready { .. } => return None,
+            Event::Ready { .. } | Event::DirectMessage(_) => return None,
             Event::Message(m) | Event::MessageUpdate(m) => &m.group_id,
             Event::Command(c) => &c.group_id,
             Event::Button(c) => &c.group_id,
