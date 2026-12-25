@@ -24,12 +24,14 @@ pub enum Permission {
     DeleteMessages,
     /// Write in private to people who share a group with the bot, and receive their answers.
     SendDirectMessages,
+    /// Remove people from a group, if the group owner allows it too.
+    RemoveMembers,
 }
 
 impl Permission {
     /// Every permission. Declare only what your bot uses: each one must be turned on in the portal.
-    pub const ALL: [Permission; 10] =
-        [Self::SendMessages, Self::SendFiles, Self::CreatePolls, Self::ReadAllMessages, Self::JoinCalls, Self::ShareScreen, Self::ListenToCalls, Self::ManageRooms, Self::DeleteMessages, Self::SendDirectMessages];
+    pub const ALL: [Permission; 11] =
+        [Self::SendMessages, Self::SendFiles, Self::CreatePolls, Self::ReadAllMessages, Self::JoinCalls, Self::ShareScreen, Self::ListenToCalls, Self::ManageRooms, Self::DeleteMessages, Self::SendDirectMessages, Self::RemoveMembers];
 
     /// Its name in the API, such as `share_screen`.
     pub fn key(self) -> &'static str {
@@ -44,6 +46,7 @@ impl Permission {
             Self::ManageRooms => "manage_rooms",
             Self::DeleteMessages => "delete_messages",
             Self::SendDirectMessages => "send_direct_messages",
+            Self::RemoveMembers => "remove_members",
         }
     }
     pub(crate) fn bit(self) -> u32 {
@@ -63,6 +66,7 @@ impl fmt::Display for Permission {
             Self::ManageRooms => "Manage rooms",
             Self::DeleteMessages => "Delete messages",
             Self::SendDirectMessages => "Send direct messages",
+            Self::RemoveMembers => "Remove members",
         })
     }
 }

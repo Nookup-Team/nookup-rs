@@ -428,6 +428,10 @@ impl GroupRef {
     pub async fn members(&self) -> Result<Vec<Member>> {
         self.client.http.members(&self.id).await
     }
+    /// Removes someone from the group, from their id. The bot needs [`Permission::RemoveMembers`](crate::Permission::RemoveMembers), and the agreement of the group owner.
+    pub async fn remove_member(&self, user_id: &str) -> Result {
+        self.client.http.remove_member(&self.id, user_id).await
+    }
     pub async fn leave(&self) -> Result {
         self.client.http.leave_group(&self.id).await
     }

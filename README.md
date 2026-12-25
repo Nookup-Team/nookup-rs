@@ -34,6 +34,7 @@ You can also write `NOOKUP_TOKEN=…` in a `.env` file next to `Cargo.toml`. Nev
 | | |
 | --- | --- |
 | Messages | `ctx.reply`, `ctx.send`, `edit`, `delete`, `react`, Markdown, mentions |
+| Members | `ctx.members`, `ctx.remove_member` |
 | `/` commands | `bot.slash("play", "Plays a track").text("title", "Title or link").run(…)`, `ctx.reply_private` |
 | Embeds | `Embed::new().title("Party").color(0x6C00FF).image("https://…")` |
 | Buttons | `NewMessage::text("Coming?").button(Button::new("yes", "Yes"))`, then `bot.button("yes", …)` |

@@ -134,6 +134,11 @@ impl Http {
     pub async fn members(&self, group: &str) -> Result<Vec<Member>> {
         take(self.get(&format!("/groups/{}/members", encode(group))).await?, "members")
     }
+    /// Removes someone from a group, from their id. It needs the agreement of the group owner. Never the owner nor another bot.
+    pub async fn remove_member(&self, group: &str, user: &str) -> Result {
+        self.need(Permission::RemoveMembers)?;
+        self.send(Method::DELETE, &format!("/groups/{}/members/{}", encode(group), encode(user)), Body::None).await
+    }
     pub async fn user(&self, user: &str) -> Result<User> {
         self.get(&format!("/users/{}", encode(user))).await
     }

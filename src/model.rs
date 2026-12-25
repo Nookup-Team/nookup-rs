@@ -57,6 +57,7 @@ pub struct Permissions {
     pub manage_rooms: bool,
     pub delete_messages: bool,
     pub send_direct_messages: bool,
+    pub remove_members: bool,
 }
 
 #[derive(Debug, Clone, Deserialize)]
