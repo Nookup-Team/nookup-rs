@@ -233,9 +233,9 @@ fn caller(p: &Value) -> Option<Caller> {
 }
 
 impl Call {
-    pub(crate) async fn join(http: Http, group: String) -> Result<Call> {
+    pub(crate) async fn join(http: Http, group: String, deafened: bool) -> Result<Call> {
         http.need(Permission::JoinCalls)?;
-        let (ws, _) = timeout(Duration::from_secs(20), connect_async(http.socket(&format!("/call?g={}", encode(&group)))?)).await.map_err(|_| Error::Network("the call did not answer".into()))?.map_err(socket_error)?;
+        let (ws, _) = timeout(Duration::from_secs(20), connect_async(http.socket(&format!("/call?g={}{}", encode(&group), if deafened { "&deaf=1" } else { "" }))?)).await.map_err(|_| Error::Network("the call did not answer".into()))?.map_err(socket_error)?;
         let (mut tx, mut rx) = ws.split();
         let hello = loop {
             match timeout(Duration::from_secs(15), rx.next()).await {
@@ -483,8 +483,45 @@ impl Call {
         let _ = self.0.out.send(Ws::Close(None)).await;
         self.end();
     }
+    /// Turns the microphone of the bot off or on. What it plays is not heard while it is off.
     pub fn set_muted(&self, muted: bool) -> Result {
-        self.say(json!({ "t": "flags", "muted": muted, "deaf": false }))
+        self.flags(Some(muted), None)
+    }
+    /// Turns the headset of the bot off or on. While it is off, the bot receives no voice, no screen and no camera, and it can still speak.
+    ///
+    /// Everyone in the call is told when a bot that can listen turns it on. Without [`Permission::ListenToCalls`], it stays off.
+    /// To come in with the headset off, see [`GroupRef::join_call_deafened`](crate::GroupRef::join_call_deafened).
+    pub fn set_deafened(&self, deafened: bool) -> Result {
+        if !deafened {
+            self.0.http.need(Permission::ListenToCalls)?;
+            if !self.state().listen {
+                return Err(Error::MissingPermission(Permission::ListenToCalls));
+            }
+        }
+        self.flags(None, Some(deafened))
+    }
+    pub fn is_muted(&self) -> bool {
+        let s = self.state();
+        s.callers.get(&s.slot).is_some_and(|c| c.muted)
+    }
+    pub fn is_deafened(&self) -> bool {
+        let s = self.state();
+        s.callers.get(&s.slot).is_some_and(|c| c.deafened)
+    }
+    fn flags(&self, muted: Option<bool>, deafened: Option<bool>) -> Result {
+        let m = {
+            let mut s = self.state();
+            let slot = s.slot;
+            let Some(c) = s.callers.get_mut(&slot) else { return Err(Error::CallClosed) };
+            let (muted, deafened) = (muted.unwrap_or(c.muted), deafened.unwrap_or(c.deafened));
+            if (muted, deafened) == (c.muted, c.deafened) {
+                return Ok(());
+            }
+            // Nookup does not send the bot its own changes back.
+            (c.muted, c.deafened) = (muted, deafened);
+            json!({ "t": "flags", "muted": muted, "deaf": deafened })
+        };
+        self.say(m)
     }
 
     // ---- Sound ----

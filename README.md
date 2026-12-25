@@ -43,6 +43,7 @@ You can also write `NOOKUP_TOKEN=…` in a `.env` file next to `Cargo.toml`. Nev
 | Files | `NewMessage::text("Look").file("cat.mp4")`, 50 MB each |
 | Polls | `NewPoll::new("Tonight?", ["Yes", "No"])` |
 | Sound in a call | `ctx.join_call().await?.play("song.mp3").await?` |
+| Microphone and headset | `call.set_muted(true)?`, `call.set_deafened(true)?`, `ctx.join_call_deafened()` |
 | Hearing people | `call.listen()?`, for bots verified by Nookup |
 | Screen sharing | `call.share_screen("film.mp4").await?` |
 | Rooms | `call.walk_to(700.0, 850.0)`, `call.set_scene(Scene::ExecutiveDecisions)`, `call.speaker_play(&track)`, `call.kick(user_id)` |
