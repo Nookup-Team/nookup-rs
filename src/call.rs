@@ -23,7 +23,6 @@ use crate::{
     Error, Permission, Result,
 };
 
-/// Someone in the call.
 #[derive(Debug, Clone)]
 pub struct Caller {
     /// Same id as [`User::id`](crate::User::id).
@@ -454,9 +453,6 @@ impl Call {
         }
     }
 
-    // ---- The call ----
-
-    /// Id of the group.
     pub fn group_id(&self) -> &str {
         &self.0.group
     }
@@ -464,7 +460,6 @@ impl Call {
     pub fn callers(&self) -> Vec<Caller> {
         self.state().callers.values().cloned().collect()
     }
-    /// Someone in the call, from their id.
     pub fn caller(&self, user_id: &str) -> Option<Caller> {
         self.state().callers.values().find(|c| c.id == user_id).cloned()
     }
@@ -523,8 +518,6 @@ impl Call {
         };
         self.say(m)
     }
-
-    // ---- Sound ----
 
     /// Plays a sound in the call: a file, a link or samples. It replaces the one already playing.
     ///
@@ -606,8 +599,6 @@ impl Call {
         Ok(rx)
     }
 
-    // ---- Screen ----
-
     async fn video_line(&self) -> Result<mpsc::Sender<Ws>> {
         let mut line = self.0.video.lock().await;
         if let Some(l) = line.as_ref().filter(|l| !l.is_closed()) {
@@ -687,7 +678,7 @@ impl Call {
             tokio::spawn(async move {
                 let Ok(mut encoder) = Encoder::new(96_000) else { return };
                 let mut due = start;
-                // A video without sound ends here at once, and that is fine.
+                // A video without sound ends here at once.
                 while let Ok(Some(f)) = pcm.next().await {
                     sleep_until(due).await;
                     if share.is_done() || call.is_closed() {
@@ -753,8 +744,6 @@ impl Call {
         self.say(json!({ "t": "watch", "slot": c.slot, "kind": "screen", "on": true }))?;
         Ok(rx)
     }
-
-    // ---- The room ----
 
     /// Puts the bot on a free seat. It is done for you when the bot joins and when the place changes.
     pub fn sit(&self) -> Result {
@@ -913,7 +902,6 @@ impl Playback {
     pub fn is_done(&self) -> bool {
         *self.0.done.borrow()
     }
-    /// Waits for the end of the sound.
     pub async fn finished(&self) {
         let _ = self.0.done.subscribe().wait_for(|d| *d).await;
     }
@@ -929,7 +917,6 @@ impl ScreenShare {
     pub fn is_done(&self) -> bool {
         *self.0.borrow()
     }
-    /// Waits for the end of the video.
     pub async fn finished(&self) {
         let _ = self.0.subscribe().wait_for(|d| *d).await;
     }

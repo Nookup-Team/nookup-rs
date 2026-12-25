@@ -31,7 +31,7 @@ async fn main() -> Result {
             match call.play(Audio::url(&ctx.rest)).await {
                 Ok(p) => {
                     list.lock().unwrap().insert(ctx.id.clone(), p);
-                    ctx.react("🎵").await
+                    ctx.react("👍").await
                 }
                 Err(e) => ctx.reply(format!("I cannot play this: {e}")).await.map(|_| ()),
             }

@@ -55,7 +55,6 @@ pub use interaction::{ButtonClick, Interaction, ModalSubmit};
 pub use rich::{Button, Embed, EmbedAuthor, EmbedField, EmbedFooter, Modal};
 pub use slash::{CommandUse, Slash};
 
-/// Everything most bots need.
 pub mod prelude {
     pub use crate::{Audio, Bot, Button, Call, CallEvent, Client, Collisions, Context, DirectContext, Embed, Error, Event, Interaction, Modal, NewMessage, NewPoll, Permission, PollDuration, Result, Scene, Status, Video};
 }

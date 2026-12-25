@@ -334,7 +334,7 @@ impl Bot {
                 }
                 Ok(()) => {}
             }
-            // A little chance, so that all bots do not come back at the same second.
+            // Random delay: after an outage, all bots would come back at the same second.
             sleep(Duration::from_millis(wait * 1000 + u64::from(rand::random::<u16>()) % 1000)).await;
             wait = (wait * 2).min(60);
         }
@@ -374,7 +374,6 @@ impl Bot {
 /// The bot, seen from your functions. Cheap to clone.
 #[derive(Clone)]
 pub struct Client {
-    /// The whole API.
     pub http: Http,
     me: Arc<RwLock<Option<Me>>>,
     calls: Arc<Mutex<HashMap<String, Call>>>,
@@ -394,7 +393,6 @@ impl Client {
     pub async fn send_direct(&self, user: &str, message: impl Into<NewMessage>) -> Result<DirectMessage> {
         self.http.send_direct_message(user, message).await
     }
-    /// A group, to act in it.
     pub fn group(&self, id: &str) -> GroupRef {
         GroupRef { client: self.clone(), id: id.into() }
     }
@@ -418,7 +416,6 @@ impl GroupRef {
     pub async fn delete(&self, message_id: &str) -> Result {
         self.client.http.delete_message(&self.id, message_id).await
     }
-    /// Shows that the bot is writing.
     pub async fn typing(&self) -> Result {
         self.client.http.typing(&self.id).await
     }
@@ -460,14 +457,12 @@ impl GroupRef {
     }
 }
 
-/// A private message received by the bot.
 #[derive(Clone)]
 pub struct DirectContext {
     pub client: Client,
     pub message: DirectMessage,
 }
 impl DirectContext {
-    /// Answers the message.
     pub async fn reply(&self, message: impl Into<NewMessage>) -> Result<DirectMessage> {
         let m: NewMessage = message.into();
         self.send(m.reply_to(&self.message.id)).await
@@ -476,7 +471,6 @@ impl DirectContext {
     pub async fn send(&self, message: impl Into<NewMessage>) -> Result<DirectMessage> {
         self.client.send_direct(&self.message.user.id, message).await
     }
-    /// Shows that the bot is writing.
     pub async fn typing(&self) -> Result {
         self.client.http.direct_typing(&self.message.user.id).await
     }
@@ -485,7 +479,7 @@ impl DirectContext {
     }
 }
 
-/// A message received by the bot, with everything needed to answer. It also has every function of [`GroupRef`].
+/// A message received by the bot. It also has every function of [`GroupRef`].
 #[derive(Clone)]
 pub struct Context {
     group: GroupRef,
@@ -496,7 +490,6 @@ pub struct Context {
     pub args: Vec<String>,
 }
 impl Context {
-    /// Answers the message.
     pub async fn reply(&self, message: impl Into<NewMessage>) -> Result<Message> {
         let m: NewMessage = message.into();
         self.send(m.reply_to(&self.message.id)).await
@@ -506,14 +499,13 @@ impl Context {
         self.client.http.need(crate::Permission::DeleteMessages)?;
         self.delete(&self.message.id).await
     }
-    /// Adds a reaction to the message.
     pub async fn react(&self, emoji: &str) -> Result {
         self.client.http.react(&self.id, &self.message.id, emoji).await
     }
     pub fn author(&self) -> &User {
         &self.message.author
     }
-    /// The author owns the group: handy for sensitive commands.
+    /// True if the author owns the group.
     pub async fn author_is_owner(&self) -> Result<bool> {
         Ok(self.info().await?.owner_id.as_deref() == Some(&self.message.author.id))
     }

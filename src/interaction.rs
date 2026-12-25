@@ -43,7 +43,7 @@ pub struct ModalSubmit {
     pub message: Option<Message>,
 }
 
-/// A `/` command, a click on a button or a filled in window, with everything needed to answer.
+/// A `/` command, a click on a button or a filled in window.
 /// The bot has 15 minutes and 10 answers. It also has every function of [`GroupRef`].
 #[derive(Clone)]
 pub struct Interaction {
@@ -87,11 +87,10 @@ impl Interaction {
     pub async fn open_modal(&self, modal: Modal) -> Result {
         self.done(self.client.http.open_modal(&self.group.id, &self.id, &modal).await?)
     }
-    /// The person who did it.
     pub fn author(&self) -> &User {
         &self.user
     }
-    /// This person owns the group: handy for sensitive actions.
+    /// True if this person owns the group.
     pub async fn author_is_owner(&self) -> Result<bool> {
         Ok(self.info().await?.owner_id.as_deref() == Some(&self.user.id))
     }

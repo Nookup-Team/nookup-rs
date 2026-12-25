@@ -19,7 +19,6 @@ pub enum Status {
     Offline,
 }
 
-/// The bot itself.
 #[derive(Debug, Clone, Deserialize)]
 pub struct Me {
     /// Status chosen by the bot.

@@ -249,7 +249,6 @@ impl Modal {
     pub fn boolean(self, name: &str, label: &str) -> Self {
         self.field("boolean", name, label)
     }
-    /// A member of the group.
     pub fn member(self, name: &str, label: &str) -> Self {
         self.field("user", name, label)
     }

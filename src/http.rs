@@ -271,7 +271,6 @@ impl Http {
         self.need(Permission::SendMessages)?;
         self.send(Method::DELETE, &format!("/groups/{}/messages/{}/reactions?emoji={}", encode(group), encode(message), encode(emoji)), Body::None).await
     }
-    /// Closes a poll of the bot before its end.
     pub async fn end_poll(&self, group: &str, message: &str) -> Result<Message> {
         self.need(Permission::CreatePolls)?;
         self.send(Method::POST, &format!("/groups/{}/messages/{}/poll/end", encode(group), encode(message)), Body::None).await

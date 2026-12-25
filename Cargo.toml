@@ -6,6 +6,7 @@ rust-version = "1.85"
 description = "Create bots for Nookup: messages, polls, files, calls, sound, screen sharing and rooms."
 license = "MIT"
 homepage = "https://nookup.me/docs/bots"
+repository = "https://github.com/Nookup-Team/nookup-rs"
 keywords = ["nookup", "bot", "chat", "voice"]
 categories = ["api-bindings", "asynchronous"]
 

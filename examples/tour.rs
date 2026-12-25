@@ -1,7 +1,7 @@
 // Everything a bot can do, one command each. Write !help in a group.
 use nookup::{prelude::*, BuiltinTrack};
 
-const HELP: &str = "**Commands**
+const HELP: &str = "Commands:
 `!me` who I am
 `!poll Question | Yes | No` a poll
 `!file` a file
@@ -42,13 +42,13 @@ async fn main() -> Result {
     bot.command("dice", |ctx| async move {
         ctx.typing().await?;
         let n = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.subsec_nanos() % 6 + 1);
-        ctx.reply(format!("🎲 {n}")).await?;
+        ctx.reply(format!("{n}")).await?;
         Ok(())
     });
 
     bot.command("say", |ctx| async move {
         let call = ctx.join_call().await?;
-        // Two notes, computed by the bot. A file works the same way: call.play("song.mp3")
+        // Two notes. For a file: call.play("song.mp3")
         let notes = [523.25f32, 659.25].iter().flat_map(|hz| (0..24_000).map(move |i| ((i as f32 * hz * std::f32::consts::TAU / 48_000.0).sin() * 9_000.0) as i16));
         call.play(Audio::samples(notes.collect::<Vec<_>>())).await?.finished().await;
         Ok(())

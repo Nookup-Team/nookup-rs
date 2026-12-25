@@ -23,13 +23,13 @@ async fn main() -> Result {
 }
 ```
 
-1. Create an app on the [developer portal](https://nookup.me/portal), open its **Bot** page and copy the token.
+1. Create an app on the [developer portal](https://nookup.me/portal), open its Bot page and copy the token.
 2. `cargo new my-bot && cd my-bot && cargo add nookup && cargo add tokio --features full`
 3. Paste the code above in `src/main.rs`, then start it: `NOOKUP_TOKEN=nkb_… cargo run`
 
 You can also write `NOOKUP_TOKEN=…` in a `.env` file next to `Cargo.toml`. Never publish it.
 
-## What a bot can do
+## Features
 
 | | |
 | --- | --- |
@@ -48,16 +48,14 @@ You can also write `NOOKUP_TOKEN=…` in a `.env` file next to `Cargo.toml`. Nev
 | Screen sharing | `call.share_screen("film.mp4").await?` |
 | Rooms | `call.walk_to(700.0, 850.0)`, `call.set_scene(Scene::ExecutiveDecisions)`, `call.speaker_play(&track)`, `call.kick(user_id)` |
 
-Calls are end-to-end encrypted, for bots too: the module takes care of it.
-
-Sounds and videos are read with [ffmpeg](https://ffmpeg.org/download.html). Install it to use calls; the rest works without it.
-Set `NOOKUP_FFMPEG` if it is not in the `PATH`.
+Calls need [ffmpeg](https://ffmpeg.org/download.html) to read sounds and videos. Set `NOOKUP_FFMPEG` if it is not in the `PATH`.
+They are end-to-end encrypted, the crate handles the keys.
 
 ## Examples
 
 - [`ping`](examples/ping.rs): the smallest bot
 - [`music`](examples/music.rs): plays links in a call
-- [`tour`](examples/tour.rs): every feature, one command each
+- [`tour`](examples/tour.rs): one command per feature
 
 `NOOKUP_TOKEN=nkb_… cargo run --example tour`
 
