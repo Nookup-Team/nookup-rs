@@ -57,6 +57,8 @@ pub struct Permissions {
     pub delete_messages: bool,
     pub send_direct_messages: bool,
     pub remove_members: bool,
+    pub ban_members: bool,
+    pub mute_members: bool,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -82,6 +84,9 @@ pub struct Group {
     pub id: String,
     pub name: String,
     pub owner_id: Option<String>,
+    /// The admins chosen by the owner. The owner is not in the list.
+    #[serde(default)]
+    pub admin_ids: Vec<String>,
     pub created_at: i64,
     /// People only: bots are counted in `bot_count`.
     pub member_count: u32,
@@ -101,7 +106,26 @@ pub struct Member {
     #[serde(default)]
     pub status: Status,
     pub owner: bool,
+    #[serde(default)]
+    pub admin: bool,
+    /// Muted by the group: this person can read, but neither write nor speak.
+    #[serde(default)]
+    pub muted: bool,
+    /// `None` when `muted` has no time limit.
+    #[serde(default)]
+    pub muted_until: Option<i64>,
     pub joined_at: Option<i64>,
+}
+
+/// Someone banned from a group.
+#[derive(Debug, Clone, Deserialize)]
+pub struct Ban {
+    pub user: User,
+    /// The name of the person or the bot who did it.
+    pub banned_by: Option<String>,
+    pub created_at: i64,
+    /// `None` for no time limit.
+    pub until: Option<i64>,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -236,7 +260,20 @@ pub enum Event {
     #[serde(rename = "member.join")]
     MemberJoin { group_id: String, members: Vec<User>, added_by: Option<User> },
     #[serde(rename = "member.leave")]
-    MemberLeave { group_id: String, member: Option<User>, removed_by: Option<User> },
+    MemberLeave {
+        group_id: String,
+        member: Option<User>,
+        removed_by: Option<User>,
+        #[serde(default)]
+        banned: bool,
+    },
+    #[serde(rename = "member.unban")]
+    MemberUnban { group_id: String, member: Option<User>, by: Option<User> },
+    /// `until` is `None` for no time limit.
+    #[serde(rename = "member.mute")]
+    MemberMute { group_id: String, member: Option<User>, by: Option<User>, until: Option<i64> },
+    #[serde(rename = "member.unmute")]
+    MemberUnmute { group_id: String, member: Option<User>, by: Option<User> },
     #[serde(rename = "group.join")]
     GroupJoin { group: Group, added_by: Option<User> },
     #[serde(rename = "group.leave")]
@@ -251,6 +288,12 @@ pub enum Event {
     CallEnd { group_id: String },
 }
 
+impl Group {
+    pub(crate) fn moderated_by(&self, user: &User) -> bool {
+        self.owner_id.as_ref() == Some(&user.id) || self.admin_ids.contains(&user.id)
+    }
+}
+
 impl Event {
     /// The group where it happened.
     pub fn group_id(&self) -> Option<&str> {
@@ -262,7 +305,28 @@ impl Event {
             Event::Modal(c) => &c.group_id,
             Event::GroupJoin { group, .. } | Event::GroupUpdate { group } => &group.id,
             Event::MessageDelete { group_id, .. } | Event::ReactionAdd { group_id, .. } | Event::ReactionRemove { group_id, .. } | Event::PollVote { group_id, .. } | Event::PollEnd { group_id, .. }
-            | Event::MemberJoin { group_id, .. } | Event::MemberLeave { group_id, .. } | Event::GroupLeave { group_id } | Event::CallStart { group_id, .. } | Event::CallUpdate { group_id, .. } | Event::CallEnd { group_id } => group_id,
+            | Event::MemberJoin { group_id, .. } | Event::MemberLeave { group_id, .. } | Event::MemberUnban { group_id, .. } | Event::MemberMute { group_id, .. } | Event::MemberUnmute { group_id, .. } | Event::GroupLeave { group_id } | Event::CallStart { group_id, .. } | Event::CallUpdate { group_id, .. } | Event::CallEnd { group_id } => group_id,
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn reads_the_moderation_of_a_group() {
+        let user = json!({ "id": "a", "username": "bob", "name": "Bob", "bot": false, "avatar_url": null });
+        let group: Group = serde_json::from_value(json!({ "id": "g-1", "name": "G", "owner_id": "o", "admin_ids": ["a"], "created_at": 1, "member_count": 2, "bot_count": 1, "in_call": false, "permissions": { "ban_members": true } })).unwrap();
+        let bob: User = serde_json::from_value(user.clone()).unwrap();
+        assert!(group.permissions.ban_members && !group.permissions.mute_members && group.moderated_by(&bob));
+        assert!(!Group { admin_ids: vec![], ..group }.moderated_by(&bob));
+
+        let e: Event = serde_json::from_value(json!({ "event": "member.mute", "data": { "group_id": "g-1", "member": user, "by": null, "until": 12 } })).unwrap();
+        assert_eq!(e.group_id(), Some("g-1"));
+        assert!(matches!(e, Event::MemberMute { until: Some(12), by: None, .. }));
+        let e: Event = serde_json::from_value(json!({ "event": "member.leave", "data": { "group_id": "g-1", "member": user, "removed_by": user } })).unwrap();
+        assert!(matches!(e, Event::MemberLeave { banned: false, .. }));
     }
 }
