@@ -145,6 +145,8 @@ pub enum CallEvent {
     Changed(Caller),
     SceneChanged(Scene),
     SpeakerChanged(Option<Speaker>),
+    /// During [`Call::speaker_live`], the room chief pressed next (`forward`) or previous. The bot chooses what to play.
+    SpeakerSkipped { forward: bool },
     /// The room chief allowed the bot to manage the room (`true`), refused, or no longer does.
     ManagerChanged(bool),
     Closed,
@@ -381,6 +383,7 @@ impl Call {
                     events.push(CallEvent::ManagerChanged(now));
                 }
             }
+            "skip" => events.push(CallEvent::SpeakerSkipped { forward: m["forward"].as_bool() == Some(true) }),
             "manager_refused" => {
                 s.refused = true;
                 events.push(CallEvent::ManagerChanged(false));
