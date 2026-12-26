@@ -47,7 +47,7 @@ You can also write `NOOKUP_TOKEN=…` in a `.env` file next to `Cargo.toml`. Nev
 | Microphone and headset | `call.set_muted(true)?`, `call.set_deafened(true)?`, `ctx.join_call_deafened()` |
 | Hearing people | `call.listen()?`, for bots verified by Nookup |
 | Screen sharing | `call.share_screen("film.mp4").await?` |
-| Rooms | `call.walk_to(700.0, 850.0)`, `call.set_scene(Scene::ExecutiveDecisions)`, `call.speaker_play(&track)`, `call.kick(user_id)` |
+| Rooms | `call.walk_to(700.0, 850.0)`, `call.set_scene(Scene::ExecutiveDecisions)`, `call.speaker_play(&track)`, `call.speaker_live("My radio", "https://…").await?`, `call.kick(user_id)` |
 
 Calls need [ffmpeg](https://ffmpeg.org/download.html) to read sounds and videos. Set `NOOKUP_FFMPEG` if it is not in the `PATH`.
 They are end-to-end encrypted, the crate handles the keys.
