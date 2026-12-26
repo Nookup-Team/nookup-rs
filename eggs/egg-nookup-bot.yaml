@@ -72,7 +72,7 @@ scripts:
       edition = "2021"
 
       [dependencies]
-      nookup = "0.3"
+      nookup = "0.4"
       tokio = { version = "1", features = ["full"] }
       END
           cat > src/main.rs <<'END'
