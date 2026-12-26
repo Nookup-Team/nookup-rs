@@ -429,6 +429,27 @@ impl GroupRef {
     pub async fn remove_member(&self, user_id: &str) -> Result {
         self.client.http.remove_member(&self.id, user_id).await
     }
+    /// People banned from the group. The bot needs [`Permission::BanMembers`](crate::Permission::BanMembers), and the agreement of the group owner.
+    pub async fn bans(&self) -> Result<Vec<Ban>> {
+        self.client.http.bans(&self.id).await
+    }
+    /// Bans someone from the group, from their id: nobody can add them again before the end of the ban.
+    /// The duration goes from one minute to one year. `None` for no time limit.
+    /// The bot needs [`Permission::BanMembers`](crate::Permission::BanMembers), and the agreement of the group owner.
+    pub async fn ban_member(&self, user_id: &str, duration: impl Into<Option<Duration>>) -> Result {
+        self.client.http.ban_member(&self.id, user_id, duration).await
+    }
+    pub async fn unban_member(&self, user_id: &str) -> Result {
+        self.client.http.unban_member(&self.id, user_id).await
+    }
+    /// Stops someone from writing, reacting and speaking in the group. The duration works like in `ban_member`.
+    /// The bot needs [`Permission::MuteMembers`](crate::Permission::MuteMembers), and the agreement of the group owner.
+    pub async fn mute_member(&self, user_id: &str, duration: impl Into<Option<Duration>>) -> Result {
+        self.client.http.mute_member(&self.id, user_id, duration).await
+    }
+    pub async fn unmute_member(&self, user_id: &str) -> Result {
+        self.client.http.unmute_member(&self.id, user_id).await
+    }
     pub async fn leave(&self) -> Result {
         self.client.http.leave_group(&self.id).await
     }
@@ -508,6 +529,10 @@ impl Context {
     /// True if the author owns the group.
     pub async fn author_is_owner(&self) -> Result<bool> {
         Ok(self.info().await?.owner_id.as_deref() == Some(&self.message.author.id))
+    }
+    /// True if the author is an admin of the group, or its owner.
+    pub async fn author_is_admin(&self) -> Result<bool> {
+        Ok(self.info().await?.moderated_by(&self.message.author))
     }
 }
 impl Deref for Context {

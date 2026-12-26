@@ -44,6 +44,10 @@ enum Body {
     Raw(Vec<u8>, String),
 }
 
+fn lasting(duration: Option<Duration>) -> Body {
+    Body::Json(duration.map_or_else(|| json!({}), |d| json!({ "duration": d.as_secs() })))
+}
+
 impl Http {
     pub fn new(token: &str, base: &str) -> Result<Http> {
         let token = token.trim().trim_start_matches("Bot ").to_string();
@@ -138,6 +142,30 @@ impl Http {
     pub async fn remove_member(&self, group: &str, user: &str) -> Result {
         self.need(Permission::RemoveMembers)?;
         self.send(Method::DELETE, &format!("/groups/{}/members/{}", encode(group), encode(user)), Body::None).await
+    }
+    /// People banned from a group. Like every function about bans, it needs the agreement of the group owner.
+    pub async fn bans(&self, group: &str) -> Result<Vec<Ban>> {
+        self.need(Permission::BanMembers)?;
+        take(self.get(&format!("/groups/{}/bans", encode(group))).await?, "bans")
+    }
+    /// Removes someone from a group, and nobody can add them again before the end of the ban. Never the owner, an admin nor another bot.
+    /// The duration goes from one minute to one year. `None` for no time limit.
+    pub async fn ban_member(&self, group: &str, user: &str, duration: impl Into<Option<Duration>>) -> Result {
+        self.need(Permission::BanMembers)?;
+        self.send(Method::PUT, &format!("/groups/{}/bans/{}", encode(group), encode(user)), lasting(duration.into())).await
+    }
+    pub async fn unban_member(&self, group: &str, user: &str) -> Result {
+        self.need(Permission::BanMembers)?;
+        self.send(Method::DELETE, &format!("/groups/{}/bans/{}", encode(group), encode(user)), Body::None).await
+    }
+    /// Stops someone from writing, reacting and speaking in a group. Never the owner, an admin nor another bot. The duration works like in `ban_member`.
+    pub async fn mute_member(&self, group: &str, user: &str, duration: impl Into<Option<Duration>>) -> Result {
+        self.need(Permission::MuteMembers)?;
+        self.send(Method::PUT, &format!("/groups/{}/mutes/{}", encode(group), encode(user)), lasting(duration.into())).await
+    }
+    pub async fn unmute_member(&self, group: &str, user: &str) -> Result {
+        self.need(Permission::MuteMembers)?;
+        self.send(Method::DELETE, &format!("/groups/{}/mutes/{}", encode(group), encode(user)), Body::None).await
     }
     pub async fn user(&self, user: &str) -> Result<User> {
         self.get(&format!("/users/{}", encode(user))).await

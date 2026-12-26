@@ -94,6 +94,10 @@ impl Interaction {
     pub async fn author_is_owner(&self) -> Result<bool> {
         Ok(self.info().await?.owner_id.as_deref() == Some(&self.user.id))
     }
+    /// True if this person is an admin of the group, or its owner.
+    pub async fn author_is_admin(&self) -> Result<bool> {
+        Ok(self.info().await?.moderated_by(&self.user))
+    }
     fn value(&self, name: &str) -> Option<&Value> {
         self.values.get(&name.to_lowercase())
     }
