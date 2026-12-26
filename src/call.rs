@@ -89,6 +89,9 @@ impl Default for Collisions {
     }
 }
 
+/// Source of a sound played live by a bot.
+const LIVE: &str = "live";
+
 /// What the speaker of the room is playing.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Speaker {
@@ -142,7 +145,7 @@ pub enum CallEvent {
     Changed(Caller),
     SceneChanged(Scene),
     SpeakerChanged(Option<Speaker>),
-    /// The room chief allowed the bot to manage the room (`true`), or no longer does.
+    /// The room chief allowed the bot to manage the room (`true`), refused, or no longer does.
     ManagerChanged(bool),
     Closed,
 }
@@ -172,6 +175,8 @@ struct State {
     callers: HashMap<u8, Caller>,
     chief: i64,
     managers: Vec<i64>,
+    /// The room chief said no since the bot joined.
+    refused: bool,
     listen: bool,
     scene: Scene,
     speaker: Option<Speaker>,
@@ -259,6 +264,7 @@ impl Call {
                 callers,
                 chief: hello["chief"].as_i64().unwrap_or(0),
                 managers: hello["managers"].as_array().into_iter().flatten().filter_map(Value::as_i64).collect(),
+                refused: false,
                 listen: hello["listen"] == true,
                 scene: Scene::of(hello["scene"].as_str().unwrap_or("")),
                 speaker: Speaker::read(&hello["music"]),
@@ -370,9 +376,14 @@ impl Call {
                 let before = s.managers.contains(&me);
                 s.managers = m["ids"].as_array().into_iter().flatten().filter_map(Value::as_i64).collect();
                 let now = s.managers.contains(&me);
+                s.refused = before && !now;
                 if now != before {
                     events.push(CallEvent::ManagerChanged(now));
                 }
+            }
+            "manager_refused" => {
+                s.refused = true;
+                events.push(CallEvent::ManagerChanged(false));
             }
             "walked" => {
                 if let Some(done) = m["id"].as_u64().and_then(|id| s.walks.remove(&(id as u32))) {
@@ -800,6 +811,26 @@ impl Call {
         let me = s.me();
         s.managers.contains(&me) || s.chief == me
     }
+    /// Waits for the room chief to answer. When a bot with [`Permission::ManageRooms`] joins, Nookup asks the chief by itself.
+    /// `false` if the chief refuses, if the call ends or if nobody answers in time.
+    pub async fn wait_for_room(&self, at_most: Duration) -> Result<bool> {
+        self.0.http.need(Permission::ManageRooms)?;
+        let mut news = self.events();
+        let answer = async {
+            loop {
+                if self.can_manage_room() {
+                    return true;
+                }
+                if self.state().refused || self.is_closed() {
+                    return false;
+                }
+                if let Err(broadcast::error::RecvError::Closed) = news.recv().await {
+                    return false;
+                }
+            }
+        };
+        Ok(timeout(at_most, answer).await.unwrap_or(false))
+    }
     fn manage(&self, v: Value) -> Result {
         self.0.http.need(Permission::ManageRooms)?;
         if self.can_manage_room() { self.say(v) } else { Err(Error::NotRoomManager) }
@@ -844,6 +875,55 @@ impl Call {
             BuiltinTrack::Overdrive => self.speaker_start("/music/overdrive.mp3".into(), "Overdrive", "overdrive"),
             BuiltinTrack::BlueHour => self.speaker_start("/music/blue-hour.mp3".into(), "Blue Hour", "blue-hour"),
         }
+    }
+    /// Plays a sound live on the speaker of the room, such as an online radio: people hear it from the speaker, which shows `name`.
+    /// Room managers only.
+    ///
+    /// It takes the place of [`Call::play`]: a bot plays one sound at a time. The sound stops when something else is put on the speaker,
+    /// and the speaker stops when the sound ends. The room chief can pause it and change its volume.
+    pub async fn speaker_live(&self, name: &str, audio: impl Into<Audio>) -> Result<Playback> {
+        self.0.http.need(Permission::ManageRooms)?;
+        if !self.can_manage_room() {
+            return Err(Error::NotRoomManager);
+        }
+        let p = self.play(audio).await?;
+        let mut news = self.events();
+        if let Err(e) = self.speaker_start(LIVE.into(), name, "") {
+            p.stop();
+            return Err(e);
+        }
+        let (call, sound) = (self.clone(), p.clone());
+        tokio::spawn(async move {
+            let mut started = false;
+            loop {
+                let event = tokio::select! {
+                    _ = sound.finished() => break,
+                    e = news.recv() => e,
+                };
+                match event {
+                    Ok(CallEvent::SpeakerChanged(s)) => match s.is_some_and(|s| s.source == LIVE) {
+                        true => started = true,
+                        false if started => {
+                            if call.is_playing(&sound) {
+                                sound.stop();
+                            }
+                            return;
+                        }
+                        false => {}
+                    },
+                    Ok(CallEvent::Closed) | Err(broadcast::error::RecvError::Closed) => return,
+                    _ => {}
+                }
+            }
+            // Another sound may already have taken its place.
+            if call.is_playing(&sound) && call.speaker().is_some_and(|s| s.source == LIVE) {
+                let _ = call.speaker_stop();
+            }
+        });
+        Ok(p)
+    }
+    fn is_playing(&self, p: &Playback) -> bool {
+        self.0.playing.lock().unwrap_or_else(|e| e.into_inner()).as_ref().is_some_and(|x| Arc::ptr_eq(&x.0, &p.0))
     }
     fn speaker_change(&self, f: impl FnOnce(&mut Speaker)) -> Result {
         let mut s = self.speaker().ok_or_else(|| Error::Other("The speaker is not playing anything.".into()))?;
