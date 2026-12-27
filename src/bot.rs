@@ -15,7 +15,7 @@ use tokio::{
 use tokio_tungstenite::{connect_async, tungstenite::Message as Ws};
 
 use crate::{
-    call::Call,
+    call::{Call, Entry},
     http::{socket_error, Http},
     model::*,
     interaction::{handler, Interaction},
@@ -455,18 +455,25 @@ impl GroupRef {
     }
     /// Joins the call of the group, or returns the one the bot is already in. Someone must have started it.
     pub async fn join_call(&self) -> Result<Call> {
-        self.enter(false).await
+        self.enter(Entry::Normal).await
     }
     /// Like `join_call`, but the bot comes in with its headset off: it hears nothing until [`Call::set_deafened`].
     /// People in the call are told that it listens only then.
     pub async fn join_call_deafened(&self) -> Result<Call> {
-        self.enter(true).await
+        self.enter(Entry::Deafened).await
     }
-    async fn enter(&self, deafened: bool) -> Result<Call> {
+    /// Like `join_call`, but only to use the speaker of the room: the bot takes no seat and is not shown in the room.
+    /// It hears nothing, and only what it plays with [`Call::speaker_live`] is heard. Needs [`Permission::ManageRooms`].
+    ///
+    /// If the bot is already in the call, it stays as it is.
+    pub async fn join_call_for_speaker(&self) -> Result<Call> {
+        self.enter(Entry::Speaker).await
+    }
+    async fn enter(&self, entry: Entry) -> Result<Call> {
         if let Some(c) = self.call() {
             return Ok(c);
         }
-        let call = Call::join(self.client.http.clone(), self.id.clone(), deafened).await?;
+        let call = Call::join(self.client.http.clone(), self.id.clone(), entry).await?;
         self.client.calls.lock().unwrap_or_else(|e| e.into_inner()).insert(self.id.clone(), call.clone());
         Ok(call)
     }

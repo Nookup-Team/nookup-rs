@@ -180,6 +180,7 @@ struct State {
     /// The room chief said no since the bot joined.
     refused: bool,
     listen: bool,
+    seated: bool,
     scene: Scene,
     speaker: Option<Speaker>,
     crypto: Crypto,
@@ -238,10 +239,32 @@ fn caller(p: &Value) -> Option<Caller> {
     })
 }
 
+/// How the bot comes into a call.
+#[derive(Clone, Copy, PartialEq)]
+pub(crate) enum Entry {
+    Normal,
+    Deafened,
+    /// For the speaker only, without a place in the room.
+    Speaker,
+}
+
+impl Entry {
+    fn query(self) -> &'static str {
+        match self {
+            Entry::Normal => "",
+            Entry::Deafened => "&deaf=1",
+            Entry::Speaker => "&speaker=1",
+        }
+    }
+}
+
 impl Call {
-    pub(crate) async fn join(http: Http, group: String, deafened: bool) -> Result<Call> {
+    pub(crate) async fn join(http: Http, group: String, entry: Entry) -> Result<Call> {
         http.need(Permission::JoinCalls)?;
-        let (ws, _) = timeout(Duration::from_secs(20), connect_async(http.socket(&format!("/call?g={}{}", encode(&group), if deafened { "&deaf=1" } else { "" }))?)).await.map_err(|_| Error::Network("the call did not answer".into()))?.map_err(socket_error)?;
+        if entry == Entry::Speaker {
+            http.need(Permission::ManageRooms)?;
+        }
+        let (ws, _) = timeout(Duration::from_secs(20), connect_async(http.socket(&format!("/call?g={}{}", encode(&group), entry.query()))?)).await.map_err(|_| Error::Network("the call did not answer".into()))?.map_err(socket_error)?;
         let (mut tx, mut rx) = ws.split();
         let hello = loop {
             match timeout(Duration::from_secs(15), rx.next()).await {
@@ -268,6 +291,7 @@ impl Call {
                 managers: hello["managers"].as_array().into_iter().flatten().filter_map(Value::as_i64).collect(),
                 refused: false,
                 listen: hello["listen"] == true,
+                seated: entry != Entry::Speaker,
                 scene: Scene::of(hello["scene"].as_str().unwrap_or("")),
                 speaker: Speaker::read(&hello["music"]),
                 crypto: Crypto::new(slot),
@@ -290,7 +314,9 @@ impl Call {
             call.say(k)?;
         }
         // Someone without a place is not shown in the room.
-        call.sit()?;
+        if entry != Entry::Speaker {
+            call.sit()?;
+        }
         tokio::spawn(async move {
             while let Some(m) = to_send.recv().await {
                 let bye = matches!(m, Ws::Close(_));
@@ -397,7 +423,7 @@ impl Call {
                 s.scene = Scene::of(m["id"].as_str().unwrap_or(""));
                 // Everyone starts again from a seat of the new place.
                 s.callers.values_mut().for_each(|c| c.position = None);
-                seat = true;
+                seat = s.seated;
                 events.push(CallEvent::SceneChanged(s.scene));
             }
             "prox" => s.proximity = m["v"].as_bool(),
