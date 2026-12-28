@@ -911,13 +911,25 @@ impl Call {
     /// It takes the place of [`Call::play`]: a bot plays one sound at a time. The sound stops when something else is put on the speaker,
     /// and the speaker stops when the sound ends. The room chief can pause it and change its volume.
     pub async fn speaker_live(&self, name: &str, audio: impl Into<Audio>) -> Result<Playback> {
+        self.start_live(name, "", audio.into()).await
+    }
+    /// Like [`Call::speaker_live`], with a picture shown round in the middle of the disc instead of the bot's avatar, such as the logo of the radio.
+    ///
+    /// `image` is an `https` address of at most 1000 characters, to a PNG, JPEG, GIF, WebP or AVIF of at most 5 MB. A square one looks best.
+    /// The avatar stays when the picture cannot be loaded.
+    pub async fn speaker_live_with_image(&self, name: &str, image: &str, audio: impl Into<Audio>) -> Result<Playback> {
+        self.start_live(name, image, audio.into()).await
+    }
+    async fn start_live(&self, name: &str, image: &str, audio: Audio) -> Result<Playback> {
         self.0.http.need(Permission::ManageRooms)?;
         if !self.can_manage_room() {
             return Err(Error::NotRoomManager);
         }
         let p = self.play(audio).await?;
         let mut news = self.events();
-        if let Err(e) = self.speaker_start(LIVE.into(), name, "") {
+        let volume = self.speaker().map_or(0.6, |s| s.volume);
+        let track = json!({ "src": LIVE, "name": name, "id": "", "image": image });
+        if let Err(e) = self.manage(json!({ "t": "music", "m": { "track": track, "playing": true, "loop": false, "pos": 0, "vol": volume } })) {
             p.stop();
             return Err(e);
         }
