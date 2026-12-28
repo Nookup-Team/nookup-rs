@@ -91,6 +91,8 @@ impl Default for Collisions {
 
 /// Source of a sound played live by a bot.
 const LIVE: &str = "live";
+/// Volume of the speaker when nothing was playing: low enough to keep talking.
+const START_VOLUME: f64 = 0.1;
 
 /// What the speaker of the room is playing.
 #[derive(Debug, Clone, PartialEq)]
@@ -114,7 +116,7 @@ impl Speaker {
             playing: m["playing"] == true,
             looping: m["loop"] == true,
             position: m["pos"].as_f64().unwrap_or(0.0) + if m["playing"] == true { (m["now"].as_f64().unwrap_or(0.0) - m["at"].as_f64().unwrap_or(0.0)).max(0.0) / 1000.0 } else { 0.0 },
-            volume: m["vol"].as_f64().unwrap_or(0.6),
+            volume: m["vol"].as_f64().unwrap_or(START_VOLUME),
             source: t["src"].as_str()?.into(),
             id: t["id"].as_str().unwrap_or("").into(),
             at: Some(Instant::now()),
@@ -892,7 +894,7 @@ impl Call {
         self.state().speaker.clone().map(|s| Speaker { position: s.now(), at: Some(Instant::now()), ..s })
     }
     fn speaker_start(&self, source: String, name: &str, id: &str) -> Result {
-        let volume = self.speaker().map_or(0.6, |s| s.volume);
+        let volume = self.speaker().map_or(START_VOLUME, |s| s.volume);
         self.manage(json!({ "t": "music", "m": { "track": { "src": source, "name": name, "id": id }, "playing": true, "loop": false, "pos": 0, "vol": volume } }))
     }
     /// Plays a track of the bot's library on the speaker of the room (see [`Http::upload_music`]). Room managers only.
@@ -927,7 +929,7 @@ impl Call {
         }
         let p = self.play(audio).await?;
         let mut news = self.events();
-        let volume = self.speaker().map_or(0.6, |s| s.volume);
+        let volume = self.speaker().map_or(START_VOLUME, |s| s.volume);
         let track = json!({ "src": LIVE, "name": name, "id": "", "image": image });
         if let Err(e) = self.manage(json!({ "t": "music", "m": { "track": track, "playing": true, "loop": false, "pos": 0, "vol": volume } })) {
             p.stop();
